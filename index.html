@@ -1270,10 +1270,32 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   function solve(A,b){const n=b.length;for(let i=0;i<n;i++){let p=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;[A[i],A[p]]=[A[p],A[i]];[b[i],b[p]]=[b[p],b[i]];for(let r=i+1;r<n;r++){const f=A[r][i]/A[i][i];for(let c=i;c<n;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}}const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=b[i];for(let c=i+1;c<n;c++)s-=A[i][c]*x[c];x[i]=s/A[i][i]}return x}
   // Brett-mm -> Bild, mit derselben Korrektur (zum Zeichnen der Ringe)
   function corrAt(corr,bx,by){if(!corr||corr.length<5)return[0,0];let sw=0,sx=0,sy=0;for(const q of corr){const w=Math.exp(-((q.x-bx)**2+(q.y-by)**2)/(2*45*45));sw+=w;sx+=w*q.rx;sy+=w*q.ry}const f=1/(sw+.15);return[sx*f,sy*f]}
-  function fwd(corr,H,bx,by){const[dx,dy]=corrAt(corr,bx,by);return ap(H,bx-dx,by-dy)}
-  function makeCorr(H,pts,sx,sy){const Hi=inv3(H);return pts.map(([u,v],k)=>{const[bx,by]=ap(Hi,u*sx,v*sy);return{x:bx,y:by,rx:CAL_PTS_ALL[k][0]-bx,ry:CAL_PTS_ALL[k][1]-by}})}
+  // Kameramodell: Homographie + radiale Linsenverzerrung (k) + geglättete Restkorrektur, in normierten Bildkoordinaten
+  function undN(M,u,v){const x=u-.5,y=(v-.5)*M.asp,f=1+M.k*(x*x+y*y);return[.5+x*f,.5+y*f/M.asp]}
+  function disN(M,u,v){const xu=u-.5,yu=(v-.5)*M.asp;let x=xu,y=yu;for(let i=0;i<10;i++){const f=1+M.k*(x*x+y*y);x=xu/f;y=yu/f}return[.5+x,.5+y/M.asp]}
+  function fitH(pairs,k,asp){const img=pairs.map(p=>undN({k,asp},p[2],p[3]));const H=homography(pairs.map(p=>[p[0],p[1]]),img);return{H,Hi:inv3(H)}}
+  function rawErr(pairs,k,asp,Hi){if(!Hi)Hi=fitH(pairs,k,asp).Hi;return pairs.map(p=>{const[u,v]=undN({k,asp},p[2],p[3]),[bx,by]=ap(Hi,u,v);return Math.hypot(bx-p[0],by-p[1])})}
+  function modelFromPairs(pairs,sx,sy,asp){
+    asp=asp||sy/sx;let k=0;
+    if(pairs.length>=8){ // Verzerrung k so wählen, dass die Messpunkte am besten passen (Goldener Schnitt)
+      const f=q=>rawErr(pairs,q,asp).reduce((s2,v)=>s2+v*v,0),g=(Math.sqrt(5)-1)/2;
+      let a=-.9,b=.9,c1=b-g*(b-a),c2=a+g*(b-a),f1=f(c1),f2=f(c2);
+      for(let i=0;i<36;i++){if(f1<f2){b=c2;c2=c1;f2=f1;c1=b-g*(b-a);f1=f(c1)}else{a=c1;c1=c2;f1=f2;c2=a+g*(b-a);f2=f(c2)}}
+      k=(a+b)/2;if(f(k)>f(0)*.97)k=0;
+    }
+    const{H,Hi}=fitH(pairs,k,asp),M={H,Hi,k,asp,sx,sy,corr:null};
+    const res=pairs.map(p=>{const[u,v]=undN(M,p[2],p[3]),[bx,by]=ap(Hi,u,v);return{x:bx,y:by,rx:p[0]-bx,ry:p[1]-by}});
+    if(pairs.length>=8){ // viele Punkte: Restfehler glätten und begrenzen -> keine welligen Ringe
+      M.corr=res.map(q=>{let sw=0,ax=0,ay=0;for(const o of res){const w=Math.exp(-((o.x-q.x)**2+(o.y-q.y)**2)/(2*35*35));sw+=w;ax+=w*o.rx;ay+=w*o.ry}let rx=ax/sw,ry=ay/sw;const m=Math.hypot(rx,ry);if(m>2.5){rx*=2.5/m;ry*=2.5/m}return{x:q.x,y:q.y,rx,ry}});
+    }else M.corr=res;
+    return M;
+  }
+  function boardOf(M,u,v,noCorr){const[a,b]=undN(M,u,v),[bx,by]=ap(M.Hi,a,b);if(noCorr)return[bx,by];const[dx,dy]=corrAt(M.corr,bx,by);return[bx+dx,by+dy]}
+  function pairErrors(pairs,M,noCorr){return pairs.map(p=>{const[bx,by]=boardOf(M,p[2],p[3],noCorr);return Math.hypot(bx-p[0],by-p[1])})}
+  function fwd(_,M,bx,by){const[dx,dy]=corrAt(M.corr,bx,by),[u,v]=ap(M.H,bx-dx,by-dy),[du,dv]=disN(M,u,v);return[du*M.sx,dv*M.sy]}
   // Bildpunkt -> Brett-mm, mit örtlicher Korrektur aus den Kalibrierpunkten
   function toBoard(c,u,v){
+    if(c.M)return boardOf(c.M,u/PW,v/c.PH);
     const[bx,by]=ap(c.Hinv,u,v);
     if(!c.corr||c.corr.length<5)return[bx,by];
     let sw=0,sx=0,sy=0;
@@ -1344,9 +1366,9 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     const pairs=auto&&auto.length>=8?auto:p&&p.length>=4?p.map((q,k)=>[CAL_PTS_ALL[k][0],CAL_PTS_ALL[k][1],q[0],q[1]]):null;
     if(!pairs){c.H=c.Hinv=c.mask=null;return}
     // Modell + Restfehler je Messpunkt (örtliche Korrektur der Linsenverzerrung)
-    const M=modelFromPairs(pairs,PW,c.PH);c.H=M.H;c.Hinv=M.Hi;c.corr=M.corr;
+    const M=modelFromPairs(pairs,PW,c.PH,c.PH/PW);c.M=M;c.H=M;c.Hinv=M;c.corr=M.corr;
     c.mask=new Uint8Array(PW*c.PH);c.maskCount=0;
-    for(let y=0;y<c.PH;y++)for(let x=0;x<PW;x++){const[bx,by]=ap(c.Hinv,x,y);if(Math.hypot(bx,by)<=185){c.mask[y*PW+x]=1;c.maskCount++}}
+    for(let y=0;y<c.PH;y++)for(let x=0;x<PW;x++){const[bx,by]=boardOf(M,x/PW,y/c.PH,true);if(Math.hypot(bx,by)<=185){c.mask[y*PW+x]=1;c.maskCount++}}
   }
 
   // ---- Bildverarbeitung
@@ -1528,12 +1550,6 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   }
 
   // ---- Automatische Kalibrierung: Ringe und Segmentgrenzen im Bild selbst finden
-  function modelFromPairs(pairs,sx,sy){
-    const H=homography(pairs.map(p=>[p[0],p[1]]),pairs.map(p=>[p[2]*sx,p[3]*sy])),Hi=inv3(H);
-    const corr=pairs.map(p=>{const[bx,by]=ap(Hi,p[2]*sx,p[3]*sy);return{x:bx,y:by,rx:p[0]-bx,ry:p[1]-by}});
-    return{H,Hi,corr};
-  }
-  function pairErrors(pairs,Hi){return pairs.map(p=>{const[bx,by]=ap(Hi,p[2],p[3]);return Math.hypot(bx-p[0],by-p[1])})}
   async function autoDetect(video,tu,tv){
     const vw=video.videoWidth,vh=video.videoHeight;if(!vw)throw new Error('Kein Kamerabild.');
     const sc=Math.min(1,1280/vw),W=Math.round(vw*sc),Hh=Math.round(vh*sc);
@@ -1654,14 +1670,14 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(bn>=4)pairs.push([0,0,bx/bn/W,by/bn/Hh]);
     if(pairs.length<16)throw new Error('Zu wenige Messpunkte ('+pairs.length+').');
     // Modell anpassen, Ausreißer entfernen
-    let use=pairs.slice(),M=modelFromPairs(use,1,1),er=pairErrors(use,M.Hi);
+    const asp=Hh/W;let use=pairs.slice(),M=modelFromPairs(use,1,1,asp),er=pairErrors(use,M,true);
     for(let it=0;it<4;it++){
       const mdn=er.slice().sort((a,b)=>a-b)[er.length>>1],lim=Math.max(2.5,mdn*3);
       const keep=use.filter((p,k)=>er[k]<=lim);if(keep.length===use.length||keep.length<16)break;
-      use=keep;M=modelFromPairs(use,1,1);er=pairErrors(use,M.Hi);
+      use=keep;M=modelFromPairs(use,1,1,asp);er=pairErrors(use,M,true);
     }
     const rms=Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),mx=Math.max(...er);
-    return{pairs:use,H:M.H,corr:M.corr,rms,max:mx,n:use.length,segs:assign.length,full:L===20};
+    return{pairs:use,M,rms,max:mx,n:use.length,segs:assign.length,full:L===20,k:M.k};
   }
   // ---- Genaue Kalibrierung: großes Bild, Lupe, verschiebbare Punkte, Feinjustierung
   const calM=$('calModal'),calStage=$('calStage'),calV=$('calVideo'),calC=$('calCanvas'),calX=calC.getContext('2d'),loupe=$('calLoupe'),lX=loupe.getContext('2d');
@@ -1671,7 +1687,7 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   function openCal(c){
     if(!c.stream)return;
     cal={c,pts:(cfg.cams[c.i].pts||[]).map(p=>p.slice()),sel:0,drag:false,raf:0,auto:null,autoWait:false};
-    const sp=cfg.cams[c.i].pairs;if(sp&&sp.length>=8){const M=modelFromPairs(sp,1,1),er=pairErrors(sp,M.Hi);cal.auto={pairs:sp,H:M.H,corr:M.corr,n:sp.length,rms:Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),max:Math.max(...er),saved:true}}
+    const sp=cfg.cams[c.i].pairs;if(sp&&sp.length>=8){const M=modelFromPairs(sp,1,1,c.PH/PW),er=pairErrors(sp,M,true);cal.auto={pairs:sp,M,n:sp.length,rms:Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),max:Math.max(...er),saved:true}}
     cal.sel=cal.pts.length<CAL_MAX?cal.pts.length:0;
     calV.srcObject=c.stream;calV.play().catch(()=>{});
     $('calTitle').textContent='Kamera '+(c.i+1)+' kalibrieren';
@@ -1691,11 +1707,15 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     calV.style.width=calC.style.width=w+'px';calV.style.height=calC.style.height=h+'px';
     const dpr=devicePixelRatio||1;calC.width=Math.round(w*dpr);calC.height=Math.round(h*dpr);calX.setTransform(dpr,0,0,dpr,0,0);
   }
-  function calH(){if(cal.auto)return cal.auto.H;const n=Math.min(cal.pts.length,CAL_MAX);if(n<4)return null;return homography(CAL_PTS_ALL.slice(0,n),cal.pts.slice(0,n))}
+  function calH(){
+    if(cal.auto)return cal.auto.M;const n=Math.min(cal.pts.length,CAL_MAX);if(n<4)return null;
+    const key=JSON.stringify(cal.pts);if(cal.mKey===key)return cal.mCache;
+    cal.mKey=key;cal.mCache=modelFromPairs(cal.pts.slice(0,n).map((q,k)=>[CAL_PTS_ALL[k][0],CAL_PTS_ALL[k][1],q[0],q[1]]),1,1,cal.c.PH/PW);return cal.mCache;
+  }
   // mittlere Abweichung der Punkte zum Modell in mm (Qualität der Kalibrierung)
   function calErr(){
-    if(cal.auto)return{rms:cal.auto.rms,max:cal.auto.max};const n=cal.pts.length;if(n<5)return null;const H=calH();if(!H)return null;const Hi=inv3(H);
-    let s2=0,mx=0;cal.pts.forEach(([u,v],k)=>{const[bx,by]=ap(Hi,u,v),d=Math.hypot(bx-CAL_PTS_ALL[k][0],by-CAL_PTS_ALL[k][1]);s2+=d*d;mx=Math.max(mx,d)});
+    if(cal.auto)return{rms:cal.auto.rms,max:cal.auto.max};const n=cal.pts.length;if(n<5)return null;const M=calH();if(!M)return null;
+    let s2=0,mx=0;cal.pts.forEach(([u,v],k)=>{const[bx,by]=boardOf(M,u,v,true),d=Math.hypot(bx-CAL_PTS_ALL[k][0],by-CAL_PTS_ALL[k][1]);s2+=d*d;mx=Math.max(mx,d)});
     return{rms:Math.sqrt(s2/n),max:mx};
   }
   function calInfo(){
@@ -1719,7 +1739,7 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(!cal)return;
     const W=parseFloat(calC.style.width),Hh=parseFloat(calC.style.height);
     calX.clearRect(0,0,W,Hh);
-    const H=calH();cal.corr=cal.auto?cal.auto.corr:H?makeCorr(H,cal.pts,1,1):null;
+    const H=calH();cal.corr=H?H.corr:null;
     if(H){
       calX.lineWidth=1.2;
       const ring=r=>{calX.strokeStyle='rgba(63,210,255,.95)';calX.beginPath();for(let k=0;k<=120;k++){const a=k/120*Math.PI*2,[u,v]=fwd(cal.corr,H,r*Math.sin(a),-r*Math.cos(a));k?calX.lineTo(u*W,v*Hh):calX.moveTo(u*W,v*Hh)}calX.stroke()};
@@ -1999,7 +2019,7 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
 
 
 // ---------- Versionsnummer + Update-Hinweis
-const APP_VERSION='1.8';
+const APP_VERSION='1.9';
 const APP_DATE='17.12.2026';
 (function(){
   const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
