@@ -196,6 +196,8 @@ svg#board{-webkit-touch-callout:none}
 .clock .t{font-family:var(--mono);font-weight:700;font-size:clamp(22px,3vw,36px);line-height:1;color:var(--accent);font-variant-numeric:tabular-nums;text-shadow:0 0 14px color-mix(in srgb,var(--accent) 55%,transparent),0 0 2px var(--accent);display:flex;align-items:baseline}
 .clock .colon{animation:blink 1s steps(1) infinite;margin:0 1px}
 .clock .s{font-size:.42em;color:var(--fg);opacity:.75;margin-left:6px;text-shadow:none}
+.clock .ver{font-family:var(--body);font-size:10px;color:var(--muted);opacity:.75;letter-spacing:.02em}
+.updPill{align-self:center;font-family:var(--display);font-size:14px;padding:8px 12px;border-radius:99px;background:var(--ok);color:#06210f;border:0;cursor:pointer;min-height:40px}
 .clock .d{font-family:var(--display);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 @keyframes blink{50%{opacity:.15}}
 @media (prefers-reduced-motion:reduce){.clock .colon{animation:none}}
@@ -247,7 +249,7 @@ svg#board{-webkit-touch-callout:none}
 <div class="app">
   <div class="boardWrap">
     <div class="topbar">
-      <div class="clock" aria-label="Uhrzeit"><div class="t"><span id="ch">00</span><span class="colon">:</span><span id="cm">00</span><span class="s" id="cs">00</span></div><div class="d" id="cd"></div></div>
+      <div class="clock" aria-label="Uhrzeit"><div class="t"><span id="ch">00</span><span class="colon">:</span><span id="cm">00</span><span class="s" id="cs">00</span></div><div class="d" id="cd"></div><div class="ver" id="appVer"></div></div>
       <div class="beer" id="beer">
         <button class="beerBtn" id="beerBtn" type="button" aria-expanded="false" aria-controls="beerPop" title="Zeit bis zum nächsten Bier"><span class="bi" aria-hidden="true">🍺</span><span class="bcol"><span class="bt" id="beerTime">10:00</span><span class="bl" id="beerLbl">Bier-Timer</span></span></button>
         <div class="beerPop" id="beerPop" hidden>
@@ -277,6 +279,7 @@ svg#board{-webkit-touch-callout:none}
       <button id="camOpen" type="button">📷 Kamera einrichten</button>
       <button id="instBtn" type="button">💻 App installieren</button>
       <span class="camPill" id="camPill" hidden></span>
+      <button type="button" class="updPill" id="updPill" hidden>🔄 Update verfügbar – tippen</button>
     </div>
   </div>
 
@@ -1815,5 +1818,23 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
   };
 })();
 
+
+// ---------- Versionsnummer + Update-Hinweis
+const APP_VERSION='1.6';
+const APP_DATE='17.12.2026';
+(function(){
+  const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
+  if(v)v.textContent='Version '+APP_VERSION+' · '+APP_DATE;
+  if(!/github\.io$/.test(location.hostname))return;      // nur in der Online-App nach Updates schauen
+  async function check(){
+    try{
+      const t=await(await fetch('./index.html?v='+Date.now(),{cache:'no-store'})).text();
+      const m=t.match(/APP_VERSION='([^']+)'/);
+      if(m&&m[1]!==APP_VERSION){pill.hidden=false;pill.textContent='🔄 Update auf Version '+m[1]+' – tippen'}
+    }catch(e){}
+  }
+  pill.onclick=()=>location.reload();
+  setTimeout(check,8000);setInterval(check,10*60*1000);
+})();
 </script>
 </body></html>
