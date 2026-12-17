@@ -46,6 +46,15 @@ body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px
 .camBox{width:min(1400px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;box-shadow:0 20px 60px rgba(0,0,0,.6)}
 .camHead{display:flex;align-items:center;justify-content:space-between;gap:10px;font-family:var(--display);font-size:20px}
 .camHead button{min-height:40px;padding:6px 14px}
+.learnBox{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;background:var(--bg);border-radius:10px;padding:10px}
+.learnBox canvas{width:150px;height:150px;flex:none}
+.learnCol{display:flex;flex-direction:column;gap:6px;flex:1;min-width:240px}
+.learnInfo{font-size:14px;color:var(--muted)}
+.testBox{font-size:16px;display:flex;flex-direction:column;gap:6px}
+.testTarget{font-family:var(--mono);font-weight:700;font-size:34px;color:var(--accent)}
+.testLog{display:flex;gap:6px;flex-wrap:wrap;font-family:var(--mono);font-size:13px}
+.testLog .ok{color:var(--ok)}.testLog .bad{color:var(--bad)}
+.bouncePill{background:#ff9a1f;color:#2a1600}
 .camGrid{display:grid;grid-template-columns:repeat(var(--cols,1),minmax(0,1fr));gap:10px}
 @media (max-width:900px){.camGrid{grid-template-columns:minmax(0,1fr)}}
 .camTile{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -280,6 +289,7 @@ svg#board{-webkit-touch-callout:none}
       <button id="camOpen" type="button">📷 Kamera einrichten</button>
       <button id="instBtn" type="button">💻 App installieren</button>
       <span class="camPill" id="camPill" hidden></span>
+      <button type="button" class="updPill bouncePill" id="bouncePill" hidden>↩ Abpraller? Als Daneben zählen</button>
       <button type="button" class="updPill" id="updPill" hidden>🔄 Update verfügbar – tippen</button>
     </div>
   </div>
@@ -352,6 +362,15 @@ svg#board{-webkit-touch-callout:none}
       <label class="camRange" for="camSens">Empfindlichkeit <input type="range" id="camSens" min="12" max="60" step="2"> <span>(links = empfindlicher)</span></label>
     </div>
     <div class="camStatus" id="camStatus">Kameras werden gestartet …</div>
+    <div class="learnBox">
+      <canvas id="learnMap" width="150" height="150" title="Gelernte Korrekturen (Punkte mit Richtung)"></canvas>
+      <div class="learnCol">
+        <b>Lernen &amp; Prüfen</b>
+        <div class="learnInfo" id="learnInfo"></div>
+        <div class="camCtl"><button type="button" id="testStart">🎯 Prüfmodus starten</button><button type="button" id="learnReset">Gelerntes löschen</button></div>
+        <div class="testBox" id="testBox" hidden>Stecke einen Pfeil in: <span class="testTarget" id="testTarget">–</span> <button type="button" id="testSkip">Anderes Feld</button><div class="testLog" id="testLog"></div></div>
+      </div>
+    </div>
     <div class="camGrid" id="camGrid"></div>
     <ol class="camHelp">
       <li>Kameras fest im Ring montieren, etwa 120° versetzt (z. B. bei 20, 7 und 13). Jede muss den ganzen Doppelring sehen.</li>
@@ -541,6 +560,41 @@ function inZone(p,z){
   const[r1,r2,a1,a2]=z;if(r<r1||r>r2)return false;if(a2-a1>6)return true;
   while(a<a1)a+=Math.PI*2;while(a>a1+Math.PI*2)a-=Math.PI*2;return a<=a2;
 }
+// ---------- Lernen aus Korrekturen (gilt für alle Kameras gemeinsam, bleibt gespeichert)
+const REAL_MM={bull:6.35,obull:15.9,tIn:99,tOut:107,dIn:162,dOut:170};
+const LEARN=(function(){
+  const KEY='dart-learn';
+  let d={s:[],cam:{},test:{n:0,ok:0},bounce:0};
+  try{Object.assign(d,JSON.parse(localStorage.getItem(KEY))||{})}catch(e){}
+  const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(d))}catch(e){}};
+  // nächster Punkt im (echten) Feld n/m zum Punkt (x,y), leicht nach innen versetzt
+  function targetInField(n,m,x,y){
+    const R=REAL_MM,mg=1.2;let r=Math.hypot(x,y),a=Math.atan2(x,-y);if(a<0)a+=2*Math.PI;
+    if(n===25){const lim=m===2?[0,R.bull-mg]:[R.bull+mg,R.obull-mg];r=Math.min(lim[1],Math.max(lim[0],r));return[r*Math.sin(a),-r*Math.cos(a)]}
+    if(n===0)return null;
+    const zones={1:[[R.obull+mg,R.tIn-mg],[R.tOut+mg,R.dIn-mg]],3:[[R.tIn+mg,R.tOut-mg]],2:[[R.dIn+mg,R.dOut-mg]]}[m];
+    let best=null,bd=1e9;
+    for(const[r1,r2]of zones){const rr=Math.min(r2,Math.max(r1,r));const i=ORDER.indexOf(n),c=i*Math.PI/10,half=Math.PI/20-mg/Math.max(rr,1);
+      let da=((a-c+3*Math.PI)%(2*Math.PI))-Math.PI;da=Math.max(-half,Math.min(half,da));const aa=c+da,px=rr*Math.sin(aa),py=-rr*Math.cos(aa),dist=Math.hypot(px-x,py-y);if(dist<bd){bd=dist;best=[px,py]}}
+    return best;
+  }
+  return{
+    get data(){return d},
+    // gelernte Verschiebung an der Stelle (x,y) in mm
+    correctionAt(x,y){
+      let sw=0,sx=0,sy=0;for(const q of d.s){const w=Math.exp(-((q.x-x)**2+(q.y-y)**2)/(2*22*22));sw+=w;sx+=w*q.dx;sy+=w*q.dy}
+      if(!sw)return[0,0];const damp=sw/(sw+.6);let dx=sx/sw*damp,dy=sy/sw*damp;const m=Math.hypot(dx,dy);if(m>8){dx*=8/m;dy*=8/m}return[dx,dy];
+    },
+    // aus einer Korrektur lernen: erkannter Rohpunkt (fx,fy) gehört eigentlich ins Feld n/m
+    learnField(fx,fy,n,m){const t=targetInField(n,m,fx,fy);if(!t)return false;const dx=t[0]-fx,dy=t[1]-fy;if(Math.hypot(dx,dy)>25)return false;d.s.push({x:+fx.toFixed(1),y:+fy.toFixed(1),dx:+dx.toFixed(2),dy:+dy.toFixed(2)});if(d.s.length>400)d.s.shift();save();return true},
+    camResult(cam,ok){const c=d.cam[cam]||(d.cam[cam]={g:0,b:0});ok?c.g++:c.b++;save()},
+    reliability(cam){const c=d.cam[cam];if(!c)return 1;return Math.max(.25,Math.min(1,(c.g+3)/(c.g+c.b+3)))},
+    testResult(ok){d.test.n++;if(ok)d.test.ok++;save()},
+    bounce(){d.bounce++;save()},
+    reset(){d={s:[],cam:{},test:{n:0,ok:0},bounce:0};save()},
+    targetInField
+  };
+})();
 function correctDart(i,seg,pos){
   const turn=st.turn,k=turn.length;
   const base=hist[hist.length-k];if(!base)return;
@@ -556,7 +610,14 @@ function correctDart(i,seg,pos){
     if((st.bust||st.winner!==null)&&j<darts.length-1)break;
   }
   replaying=false;
+  // Kamera-Daten der Pfeile behalten
+  st.turn.forEach((d,j)=>{const o=turn[j];if(o&&o.cam){d.cam=o.cam;d.hits=o.hits;d.fx=o.fx;d.fy=o.fy;d.learned=o.learned;d.unsure=o.unsure&&j!==i?o.unsure:0}});
   const nd=st.turn[i];
+  // Aus der Korrektur lernen (nur bei Kamera-Würfen, nur wenn sich das Feld geändert hat)
+  if(old&&old.cam&&old.fx!=null&&nd&&seg&&old.c!==nd.c){
+    if(LEARN.learnField(old.fx,old.fy,seg.n,seg.m))toast('Gelernt: '+old.c+' → '+nd.c);
+    (old.hits||[]).forEach(h=>LEARN.camResult(h.c,h.k===nd.c));nd.learned=1;
+  }
   const p=st.players[st.cur];
   const was=old.c,now=nd?nd.c:'0';
   toast(was===now?'Verschoben: '+now:'Korrigiert: '+was+' → '+now,st.bust);
@@ -675,7 +736,12 @@ function throwDart(n,m,pos){
   announce(p,d);
   save();render();
 }
+function confirmTurn(){
+  if(typeof replaying!=='undefined'&&replaying)return;
+  for(const d of st.turn){if(!d.hits||d.learned)continue;d.hits.forEach(h=>LEARN.camResult(h.c,h.k===d.c));d.learned=1}
+}
 function advance(){
+  confirmTurn();
   st.cur=(st.cur+1)%st.players.length;st.turn=[];st.bust=false;
   const p=st.players[st.cur];p.turnStart=p.score;
 }
@@ -1461,38 +1527,43 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(!win)win={res:[],t:setTimeout(decide,650)};
     win.res=win.res.filter(x=>x.cam!==c.i);win.res.push(r);
   }
-  function decide(){
-    const res=win.res;win=null;
-    const active=cams.filter(c=>c.i<cfg.n&&c.stream&&c.H);
-    active.forEach(c=>{if(c.prev)c.ref=c.prev});      // alle Kameras auf denselben Stand bringen
-    const clears=res.filter(r=>r.type==='clear').length,hits=res.filter(r=>r.type==='hit'),removes=res.filter(r=>r.type==='remove').length;
-    const full=st.turn.length>=3||st.bust;
-    if(clears&&clears*2>=active.length){
-      active.forEach(c=>{c.empty=c.ref;if(c.dmask)c.dmask.fill(0)});
-      if(st.turn.length&&st.winner===null){nextPlayer();toast('Darts gezogen – nächster Spieler')}
-      status('Darts gezogen.','ok');return;
-    }
-    // Pfeile werden gezogen: nie als Wurf zählen
-    if(removes&&(removes>=hits.length||full)){
-      if(full&&st.winner===null){nextPlayer();toast('Darts gezogen – nächster Spieler');status('Darts gezogen – nächster Spieler ist dran.','ok')}
-      else status('Pfeil gezogen – nicht gezählt. (Falls das ein neuer Wurf war: „Scheibe neu einlesen“ tippen.)','ok');
-      return;
-    }
-    if(hits.length&&full){
-      // Stecken laut Kamera noch Pfeile dieser Aufnahme? Nur dann sperren, sonst neue Aufnahme beginnen
-      const tracked=active.some(c=>c.dmask&&c.dmask.some(v=>v)&&c.dmask.reduce((a,v)=>a+v,0)>hits[0].len*2);
-      if(tracked&&st.turn.some(d=>d.cam)){status('Aufnahme ist voll (3 Darts) – erst Darts ziehen. Neuer Pfeil wurde nicht gezählt.','warn');return}
-      if(st.winner===null)nextPlayer();
-    }
-    if(!hits.length){if(res.some(r=>r.type==='big'))status('Große Änderung – Person oder Licht im Bild? Neu eingelesen.','warn');return}
-    if(st.winner!==null)return;
+  // ---- Prüfmodus und Lernanzeige
+  const TEST={on:false,t:null,log:[]};
+  function randTarget(){
+    const r=Math.random();if(r<.06)return{n:25,m:r<.03?2:1};
+    const n=ORDER[Math.random()*20|0],q=Math.random();return{n,m:q<.35?2:q<.7?3:1};
+  }
+  function nextTarget(){if(!TEST.on)return;TEST.t=randTarget();const t=code(TEST.t.n,TEST.t.m);$('testTarget').textContent=t;say('Bitte '+dartWord(TEST.t.n,TEST.t.m));learnUI()}
+  function learnUI(){
+    const d=LEARN.data,el=$('learnInfo');if(!el)return;
+    const camTxt=Object.keys(d.cam).sort().map(k=>{const c=d.cam[k],n=c.g+c.b;return'K'+(+k+1)+': '+(n?Math.round(c.g/n*100)+' % ('+n+')':'–')}).join(' · ')||'noch keine Daten';
+    el.textContent='Gelernt aus '+d.s.length+' Korrekturen. Kameras richtig: '+camTxt+(d.test.n?' · Prüfmodus: '+d.test.ok+' von '+d.test.n+' richtig ('+(d.test.ok/d.test.n*100).toFixed(1)+' %)':'');
+    $('testLog').innerHTML=TEST.log.map(l=>`<span class="${l.ok?'ok':'bad'}">${l.ok?'✓':'✗'} ${l.want}${l.ok?'':' → '+l.got}</span>`).join('');
+    drawLearnMap();
+  }
+  function drawLearnMap(){
+    const cv=$('learnMap');if(!cv)return;const x=cv.getContext('2d'),S=cv.width,m=S/2,sc=(S/2-4)/REAL.dOut;
+    x.clearRect(0,0,S,S);x.strokeStyle='rgba(140,150,160,.6)';x.lineWidth=1;
+    [REAL.bull,REAL.obull,REAL.tIn,REAL.tOut,REAL.dIn,REAL.dOut].forEach(r=>{x.beginPath();x.arc(m,m,r*sc,0,7);x.stroke()});
+    for(let i=0;i<20;i++){const a=i*Math.PI/10-Math.PI/20;x.beginPath();x.moveTo(m+REAL.obull*sc*Math.sin(a),m-REAL.obull*sc*Math.cos(a));x.lineTo(m+REAL.dOut*sc*Math.sin(a),m-REAL.dOut*sc*Math.cos(a));x.stroke()}
+    x.strokeStyle='#ff9a1f';x.fillStyle='#ff9a1f';x.lineWidth=1.5;
+    for(const q of LEARN.data.s){const px=m+q.x*sc,py=m+q.y*sc;x.beginPath();x.arc(px,py,2,0,7);x.fill();x.beginPath();x.moveTo(px,py);x.lineTo(px+q.dx*sc*3,py+q.dy*sc*3);x.stroke()}
+  }
+  $('testStart').onclick=()=>{TEST.on=!TEST.on;$('testStart').textContent=TEST.on?'Prüfmodus beenden':'🎯 Prüfmodus starten';$('testBox').hidden=!TEST.on;if(TEST.on){cfg.auto=true;if(!anyOn())startAll();nextTarget();status('Prüfmodus: Pfeil in das angezeigte Feld stecken oder werfen. Wird nicht im Spiel gezählt.','ok')}else status('Prüfmodus beendet.','')};
+  $('testSkip').onclick=()=>nextTarget();
+  $('learnReset').onclick=()=>{const b=$('learnReset');if(b.dataset.c){LEARN.reset();b.dataset.c='';b.textContent='Gelerntes löschen';learnUI();status('Gelerntes gelöscht.','')}else{b.dataset.c='1';b.textContent='Wirklich löschen?';setTimeout(()=>{b.dataset.c='';b.textContent='Gelerntes löschen'},4000)}};
+  $('bouncePill').onclick=()=>{$('bouncePill').hidden=true;LEARN.bounce();throwDart(0,1);if(st.turn.length)st.turn[st.turn.length-1].cam=1;save();render();status('Abpraller als Daneben gezählt.','ok')};
+  setTimeout(learnUI,0);
+
+  // Pfeilspitze aus allen Kameras bestimmen, dann gelernte Korrektur anwenden
+  function locate(hits){
     // Fusion: Jede Kamera kennt die Querposition genau, die Tiefe nur ungefähr.
     // Darum die Sichtlinien der Kameras auf der Scheibe schneiden (gewichtete kleinste Quadrate).
     function fuse(hs){
       if(hs.length===1)return{x:hs[0].x,y:hs[0].y,res:0};
       let a11=0,a12=0,a22=0,b1=0,b2=0;
       for(const h of hs){
-        const nx=-h.dy,ny=h.dx,w=1/(h.mmpx*h.mmpx);           // Normale zur Sichtlinie
+        const nx=-h.dy,ny=h.dx,w=LEARN.reliability(h.cam)/(h.mmpx*h.mmpx);           // Normale zur Sichtlinie
         a11+=w*nx*nx;a12+=w*nx*ny;a22+=w*ny*ny;const d=nx*h.x+ny*h.y;b1+=w*nx*d;b2+=w*ny*d;
         const e=.02*w;a11+=e;a22+=e;b1+=e*h.x;b2+=e*h.y;        // leicht zum Einzelpunkt ziehen (fast parallele Linien)
       }
@@ -1508,6 +1579,50 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
       use.splice(wi,1);pick=fuse(use);
     }
     if(use.length===2&&pick.res>20){const h=use.slice().sort((a,b)=>a.mmpx-b.mmpx||b.len-a.len)[0];pick={x:h.x,y:h.y}}
+    const[lx,ly]=LEARN.correctionAt(pick.x,pick.y);
+    return{rx:pick.x,ry:pick.y,x:pick.x+lx,y:pick.y+ly,use,learned:Math.hypot(lx,ly)};
+  }
+  function decide(){
+    const res=win.res;win=null;
+    const active=cams.filter(c=>c.i<cfg.n&&c.stream&&c.H);
+    active.forEach(c=>{if(c.prev)c.ref=c.prev});      // alle Kameras auf denselben Stand bringen
+    const clears=res.filter(r=>r.type==='clear').length,hits=res.filter(r=>r.type==='hit'),removes=res.filter(r=>r.type==='remove').length;
+    const full=st.turn.length>=3||st.bust;
+    if(clears&&clears*2>=active.length){
+      active.forEach(c=>{c.empty=c.ref;if(c.dmask)c.dmask.fill(0)});
+      if(st.turn.length&&st.winner===null){nextPlayer();toast('Darts gezogen – nächster Spieler')}
+      status('Darts gezogen.','ok');return;
+    }
+    // Prüfmodus: Treffer mit dem Zielfeld vergleichen und daraus lernen (zählt nicht im Spiel)
+    if(TEST.on){
+      if(!hits.length){if(removes)status('Prüfmodus: Pfeil gezogen.','');return}
+      const L2=locate(hits),k2=classify(L2.x,L2.y),got=k2?code(k2.n,k2.m):'0',want=code(TEST.t.n,TEST.t.m),ok=got===want;
+      const per2=hits.map(h=>{const q=classify(h.x,h.y);const cc=q?code(q.n,q.m):'0';LEARN.camResult(h.cam,cc===want);return'K'+(h.cam+1)+': '+cc}).join(' · ');
+      LEARN.testResult(ok);let lern='';if(!ok&&LEARN.learnField(L2.rx,L2.ry,TEST.t.n,TEST.t.m))lern=' – gelernt';
+      TEST.log.unshift({want,got,ok});TEST.log=TEST.log.slice(0,12);
+      status((ok?'✓ Richtig: ':'✗ Falsch: erkannt ')+got+(ok?'':' statt '+want)+lern+'  ('+per2+')',ok?'ok':'bad');
+      say(ok?'Richtig':'Falsch, '+dartWord(k2?k2.n:0,k2?k2.m:1));
+      setTimeout(nextTarget,1800);learnUI();return;
+    }
+    if(!hits.length&&!removes&&res.some(r=>r.type==='bounce')&&st.winner===null){
+      const b=$('bouncePill');b.hidden=false;clearTimeout(b.t);b.t=setTimeout(()=>{b.hidden=true},10000);
+      status('Abpraller? Ein Pfeil kam an, steckt aber nicht. Mit dem Knopf unten als Daneben zählen.','warn');return;
+    }
+    // Pfeile werden gezogen: nie als Wurf zählen
+    if(removes&&(removes>=hits.length||full)){
+      if(full&&st.winner===null){nextPlayer();toast('Darts gezogen – nächster Spieler');status('Darts gezogen – nächster Spieler ist dran.','ok')}
+      else status('Pfeil gezogen – nicht gezählt. (Falls das ein neuer Wurf war: „Scheibe neu einlesen“ tippen.)','ok');
+      return;
+    }
+    if(hits.length&&full){
+      // Stecken laut Kamera noch Pfeile dieser Aufnahme? Nur dann sperren, sonst neue Aufnahme beginnen
+      const tracked=active.some(c=>c.dmask&&c.dmask.some(v=>v)&&c.dmask.reduce((a,v)=>a+v,0)>hits[0].len*2);
+      if(tracked&&st.turn.some(d=>d.cam)){status('Aufnahme ist voll (3 Darts) – erst Darts ziehen. Neuer Pfeil wurde nicht gezählt.','warn');return}
+      if(st.winner===null)nextPlayer();
+    }
+    if(!hits.length){if(res.some(r=>r.type==='big'))status('Große Änderung – Person oder Licht im Bild? Neu eingelesen.','warn');return}
+    if(st.winner!==null)return;
+    const LOC=locate(hits),use=LOC.use;let pick={x:LOC.x,y:LOC.y};
     const k=classify(pick.x,pick.y);
     const per=hits.map(h=>{const q=classify(h.x,h.y);return'K'+(h.cam+1)+': '+(q?code(q.n,q.m):'0')}).join(' · ');
     if(!k){throwDart(0,1);if(st.turn.length)st.turn[st.turn.length-1].cam=1;status('Daneben erkannt ('+per+')','');return}
@@ -1516,9 +1631,10 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(rr>REAL.obull){let an=Math.atan2(pick.x,-pick.y);if(an<0)an+=2*Math.PI;const st18=Math.PI/10,off=((an+st18/2)%st18);margin=Math.min(margin,Math.min(off,st18-off)*rr)}
     const codes=new Set(hits.map(h=>{const q=classify(h.x,h.y);return q?code(q.n,q.m):'0'}));
     const unsure=margin<1.2||(use.length>=2&&codes.size>1&&margin<3);
-    throwDart(k.n,k.m,boardPos(k));if(st.turn.length){const d=st.turn[st.turn.length-1];d.cam=1;if(unsure)d.unsure=1}save();render();
+    throwDart(k.n,k.m,boardPos(k));if(st.turn.length){const d=st.turn[st.turn.length-1];d.cam=1;if(unsure)d.unsure=1;d.fx=+LOC.rx.toFixed(1);d.fy=+LOC.ry.toFixed(1);d.hits=hits.map(h=>{const q=classify(h.x,h.y);return{c:h.cam,k:q?code(q.n,q.m):'0'}})}save();render();
     if(unsure){status('⚠ Erkannt: '+code(k.n,k.m)+' – sehr knapp am Draht ('+margin.toFixed(1)+' mm). Bitte prüfen, ggf. Pfeil verschieben.  ('+per+')','warn');toast('⚠ '+code(k.n,k.m)+' – knapp, bitte prüfen',true)}
-    else status('Erkannt: '+code(k.n,k.m)+'  ('+per+', '+margin.toFixed(1)+' mm vom Draht)','ok');
+    else status('Erkannt: '+code(k.n,k.m)+'  ('+per+', '+margin.toFixed(1)+' mm vom Draht'+(LOC.learned>.3?', gelernte Korrektur '+LOC.learned.toFixed(1)+' mm':'')+')','ok');
+    learnUI();
   }
 
   function loop(){
@@ -1529,11 +1645,14 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
       if(!c.ref)c.ref=g;if(!c.empty)c.empty=g;
       if(c.prev){
         const mv=diffMask(c,g,c.prev,false).c,moving=mv>PW*c.PH*.0025;
-        if(moving){c.stable=0;c.moving=true}else c.stable++;
+        if(moving){if(!c.moving){c.mvMax=0;c.mvFrames=0}c.stable=0;c.moving=true;c.mvFrames++;if(c.H&&c.ref&&c.mvFrames<25){const dm=diffMask(c,g,c.ref,true).c;if(dm>c.mvMax)c.mvMax=dm}}else c.stable++;
         if(c.moving&&c.stable===6){c.moving=false;
           // die letzten ruhigen Bilder mitteln = weniger Bildrauschen bei der Spitzensuche
           let ga=g;if(c.hist.length===3){ga=new Uint8ClampedArray(g.length);const[h0,h1,h2]=c.hist;for(let i=0;i<g.length;i++)ga[i]=(h0[i]+h1[i]+h2[i]+1)/3}
-          if(c.H&&cfg.auto)report(c,evaluate(c,ga));else c.ref=ga}
+          if(c.H&&cfg.auto){let r=evaluate(c,ga);const minA=Math.max(12,c.maskCount*.0004);
+            // kurz Bewegung auf der Scheibe, danach keine Änderung = Abpraller
+            if(!r&&c.mvFrames>=1&&c.mvFrames<=20&&c.mvMax>minA*3&&c.mvMax<c.maskCount*.05)r={type:'bounce'};
+            report(c,r)}else c.ref=ga}
         // Licht ändert sich langsam: alle ~3 s Ruhe die Referenz nachführen, wenn sich nichts Echtes getan hat
         else if(!c.moving&&c.stable>0&&c.stable%40===0&&c.ref&&!win){
           const d=diffMask(c,g,c.ref,true).c;if(d<Math.max(12,c.maskCount*.0004)){c.ref=g;if(c.empty&&!(c.dmask&&c.dmask.some(v=>v)))c.empty=g}
@@ -2055,7 +2174,7 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
 
 
 // ---------- Versionsnummer + Update-Hinweis
-const APP_VERSION='2.0';
+const APP_VERSION='2.1';
 const APP_DATE='17.12.2026';
 (function(){
   const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
