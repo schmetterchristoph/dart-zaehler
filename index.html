@@ -331,7 +331,8 @@ svg#board{-webkit-touch-callout:none}
     <b id="calTitle">Kamera kalibrieren</b>
     <div class="calPts" id="calPts"><button type="button">20</button><button type="button">6</button><button type="button">3</button><button type="button">11</button><button type="button">Bull</button></div>
     <div class="calNudge" id="calNudge" aria-label="Punkt fein verschieben"><button type="button" data-d="-1,0" aria-label="links">◀</button><button type="button" data-d="0,-1" aria-label="hoch">▲</button><button type="button" data-d="0,1" aria-label="runter">▼</button><button type="button" data-d="1,0" aria-label="rechts">▶</button></div>
-    <button type="button" id="calReset">Neu beginnen</button>
+    <button type="button" id="calAuto" class="primary">🤖 Automatisch</button>
+    <button type="button" id="calReset">Von Hand / neu</button>
     <button type="button" id="calCancel">Abbrechen</button>
     <button type="button" id="calSave" class="primary">Speichern</button>
   </div>
@@ -1263,7 +1264,7 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   try{const o=JSON.parse(localStorage.getItem(KEYC))||{};Object.assign(cfg,o);if(o.pts&&!o.cams)cfg.cams=[{pts:o.pts,device:o.device||''}]}catch(e){}
   if(!Array.isArray(cfg.cams))cfg.cams=[];while(cfg.cams.length<3)cfg.cams.push({});
   cfg.n=Math.min(3,Math.max(1,+cfg.n||1));
-  const saveCfg=()=>{try{localStorage.setItem(KEYC,JSON.stringify({n:cfg.n,cams:cfg.cams.map(c=>({pts:c.pts||null,device:c.device||''})),sens:cfg.sens,auto:cfg.auto,live:cfg.live}))}catch(e){}};
+  const saveCfg=()=>{try{localStorage.setItem(KEYC,JSON.stringify({n:cfg.n,cams:cfg.cams.map(c=>({pts:c.pts||null,pairs:c.pairs||null,device:c.device||''})),sens:cfg.sens,auto:cfg.auto,live:cfg.live}))}catch(e){}};
 
   // ---- Mathe: Homographie Brett(mm) -> Kamerapixel
   function solve(A,b){const n=b.length;for(let i=0;i<n;i++){let p=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;[A[i],A[p]]=[A[p],A[i]];[b[i],b[p]]=[b[p],b[i]];for(let r=i+1;r<n;r++){const f=A[r][i]/A[i][i];for(let c=i;c<n;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}}const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=b[i];for(let c=i+1;c<n;c++)s-=A[i][c]*x[c];x[i]=s/A[i][i]}return x}
@@ -1339,11 +1340,11 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   function sizeOverlay(c){c.ov.width=c.video.clientWidth||400;c.ov.height=Math.round(c.ov.width*c.PH/PW)}
 
   function setupCal(c){
-    const p=cfg.cams[c.i].pts;
-    if(!p||p.length<4){c.H=c.Hinv=c.mask=null;return}
-    c.H=homography(CAL_PTS_ALL.slice(0,p.length),p.map(([u,v])=>[u*PW,v*c.PH]));c.Hinv=inv3(c.H);
-    // Restfehler an jedem Kalibrierpunkt merken -> örtliche Korrektur (Linsenverzerrung)
-    c.corr=p.map(([u,v],k)=>{const[bx,by]=ap(c.Hinv,u*PW,v*c.PH);return{x:bx,y:by,rx:CAL_PTS_ALL[k][0]-bx,ry:CAL_PTS_ALL[k][1]-by}});
+    const p=cfg.cams[c.i].pts,auto=cfg.cams[c.i].pairs;
+    const pairs=auto&&auto.length>=8?auto:p&&p.length>=4?p.map((q,k)=>[CAL_PTS_ALL[k][0],CAL_PTS_ALL[k][1],q[0],q[1]]):null;
+    if(!pairs){c.H=c.Hinv=c.mask=null;return}
+    // Modell + Restfehler je Messpunkt (örtliche Korrektur der Linsenverzerrung)
+    const M=modelFromPairs(pairs,PW,c.PH);c.H=M.H;c.Hinv=M.Hi;c.corr=M.corr;
     c.mask=new Uint8Array(PW*c.PH);c.maskCount=0;
     for(let y=0;y<c.PH;y++)for(let x=0;x<PW;x++){const[bx,by]=ap(c.Hinv,x,y);if(Math.hypot(bx,by)<=185){c.mask[y*PW+x]=1;c.maskCount++}}
   }
@@ -1526,6 +1527,142 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(c.probe){o.fillStyle='#fff';o.font='bold 15px sans-serif';o.fillText(c.probe.t,c.probe.u*W+10,c.probe.v*Hh-10);o.fillStyle='#3fbf73';o.beginPath();o.arc(c.probe.u*W,c.probe.v*Hh,5,0,7);o.fill()}
   }
 
+  // ---- Automatische Kalibrierung: Ringe und Segmentgrenzen im Bild selbst finden
+  function modelFromPairs(pairs,sx,sy){
+    const H=homography(pairs.map(p=>[p[0],p[1]]),pairs.map(p=>[p[2]*sx,p[3]*sy])),Hi=inv3(H);
+    const corr=pairs.map(p=>{const[bx,by]=ap(Hi,p[2]*sx,p[3]*sy);return{x:bx,y:by,rx:p[0]-bx,ry:p[1]-by}});
+    return{H,Hi,corr};
+  }
+  function pairErrors(pairs,Hi){return pairs.map(p=>{const[bx,by]=ap(Hi,p[2],p[3]);return Math.hypot(bx-p[0],by-p[1])})}
+  async function autoDetect(video,tu,tv){
+    const vw=video.videoWidth,vh=video.videoHeight;if(!vw)throw new Error('Kein Kamerabild.');
+    const sc=Math.min(1,1280/vw),W=Math.round(vw*sc),Hh=Math.round(vh*sc);
+    const cv=document.createElement('canvas');cv.width=W;cv.height=Hh;const x=cv.getContext('2d',{willReadFrequently:true});
+    // mehrere Bilder mitteln = weniger Rauschen
+    const F=6,acc=new Float32Array(W*Hh*3);
+    for(let f=0;f<F;f++){x.drawImage(video,0,0,W,Hh);const d=x.getImageData(0,0,W,Hh).data;for(let i=0,j=0;i<acc.length;i+=3,j+=4){acc[i]+=d[j];acc[i+1]+=d[j+1];acc[i+2]+=d[j+2]}await new Promise(r=>setTimeout(r,60))}
+    // Rot / Grün erkennen (Doppel-, Triple-Ring, Bull)
+    const cls=new Uint8Array(W*Hh);let n=0;
+    for(let p=0,i=0;p<W*Hh;p++,i+=3){
+      const r=acc[i]/F,g=acc[i+1]/F,b=acc[i+2]/F,mx=Math.max(r,g,b),mn=Math.min(r,g,b),dd=mx-mn;
+      if(mx<35||dd/mx<.28)continue;
+      let h=mx===r?((g-b)/dd+6)%6:mx===g?(b-r)/dd+2:(r-g)/dd+4;h*=60;
+      // Rot eng fassen, sonst zählt helles Sisal (beige) mit
+      if((h<=18||h>=330)&&dd/mx>=.42&&r>g*1.5){cls[p]=1;n++}else if(h>=75&&h<=175&&g>r*1.15){cls[p]=2;n++}
+    }
+    if(n<400)throw new Error('Keine roten/grünen Ringe gefunden. Licht, Schärfe und Bildausschnitt prüfen.');
+    // Startpunkt: getrimmter Schwerpunkt der farbigen Pixel
+    let cx=0,cy=0;for(let p=0;p<W*Hh;p++)if(cls[p]){cx+=p%W;cy+=(p/W)|0}cx/=n;cy/=n;
+    for(let it=0;it<4;it++){
+      const ds=[];for(let p=0;p<W*Hh;p+=3)if(cls[p])ds.push(Math.hypot(p%W-cx,((p/W)|0)-cy));
+      ds.sort((a,b)=>a-b);const lim=ds[ds.length>>1]*1.6;let sx2=0,sy2=0,m=0;
+      for(let p=0;p<W*Hh;p++)if(cls[p]){const X=p%W,Y=(p/W)|0;if(Math.hypot(X-cx,Y-cy)<lim){sx2+=X;sy2+=Y;m++}}
+      if(m){cx=sx2/m;cy=sy2/m}
+    }
+    const N=1440;
+    function runsAt(th,c0x,c0y){
+      const dx=Math.sin(th),dy=-Math.cos(th),runs=[];let cur=null,gap=0;
+      for(let t=0;;t+=.5){const X=c0x+dx*t,Y=c0y+dy*t;if(X<0||Y<0||X>=W-1||Y>=Hh-1)break;const k=cls[(Y|0)*W+(X|0)];
+        if(k){if(!cur)cur={a:t,b:t,r:0,g:0};cur.b=t;k===1?cur.r++:cur.g++;gap=0}
+        else if(cur){gap+=.5;if(gap>2.5){runs.push(cur);cur=null;gap=0}}}
+      if(cur)runs.push(cur);return runs.filter(r=>r.b-r.a>=1.5);
+    }
+    function ringsAt(th,c0x,c0y){
+      const rs=runsAt(th,c0x,c0y);if(rs.length<2)return null;
+      const D=rs[rs.length-1],T=rs[rs.length-2];
+      if(T.a<D.a*.3)return null;
+      const q1=D.a/D.b,q2=T.b/D.b,q3=T.a/T.b;
+      if(q1<.82||q1>.995||q2<.4||q2>.82||q3<.78||q3>.995)return null;
+      const red=D.r+T.r,green=D.g+T.g,col=red>green*1.6?1:green>red*1.6?2:0;
+      return{dOut:D.b+.25,dIn:D.a-.25,tOut:T.b+.25,tIn:T.a-.25,col};   // Kante liegt zwischen zwei Abtastpunkten
+    }
+    // Mittelpunkt: Ellipse durch die Außenkante des Doppelrings legen, dann Bull suchen
+    function ellipseCenter(pts){
+      let mx=0,my=0;pts.forEach(p=>{mx+=p[0];my+=p[1]});mx/=pts.length;my/=pts.length;
+      let sc=0;pts.forEach(p=>{sc+=Math.hypot(p[0]-mx,p[1]-my)});sc=sc/pts.length||1;
+      let use=pts.map(p=>[(p[0]-mx)/sc,(p[1]-my)/sc]),c=null;
+      for(let it=0;it<4;it++){
+        const M=[...Array(5)].map(()=>Array(5).fill(0)),v=Array(5).fill(0);
+        for(const[x,y]of use){const r=[x*x,x*y,y*y,x,y];for(let i=0;i<5;i++){v[i]+=r[i];for(let j=0;j<5;j++)M[i][j]+=r[i]*r[j]}}
+        c=solve(M,v);const res=use.map(([x,y])=>Math.abs(c[0]*x*x+c[1]*x*y+c[2]*y*y+c[3]*x+c[4]*y-1));
+        const md=res.slice().sort((a,b)=>a-b)[res.length>>1]*3+.01;const nu=use.filter((p,k)=>res[k]<md);if(nu.length<10||nu.length===use.length)break;use=nu;
+      }
+      const[A,B,C,D,E]=c,det=4*A*C-B*B;if(Math.abs(det)<1e-9)return null;
+      return[mx+sc*(B*E-2*C*D)/det,my+sc*(B*D-2*A*E)/det];
+    }
+    for(let pass=0;pass<3;pass++){
+      const pts=[];for(let a=0;a<N;a+=3){const th=a/N*2*Math.PI,rs=runsAt(th,cx,cy);if(rs.length)pts.push([cx+Math.sin(th)*rs[rs.length-1].b,cy-Math.cos(th)*rs[rs.length-1].b])}
+      if(pts.length<30)break;const e=ellipseCenter(pts);if(!e)break;cx=e[0];cy=e[1];
+    }
+    {// Bull: roter Fleck nahe der Mitte = exakter Mittelpunkt (Geraden durch ihn = Segmentdrähte)
+      const rs=[];for(let a=0;a<N;a+=12){const q=runsAt(a/N*2*Math.PI,cx,cy);if(q.length)rs.push(q[q.length-1].b)}
+      rs.sort((a,b)=>a-b);const win=(rs[rs.length>>1]||100)*.12;let bx=0,by=0,bn=0;
+      for(let Y=Math.max(0,cy-win|0);Y<Math.min(Hh,cy+win);Y++)for(let X=Math.max(0,cx-win|0);X<Math.min(W,cx+win);X++)if(cls[Y*W+X]===1&&Math.hypot(X-cx,Y-cy)<win){bx+=X;by+=Y;bn++}
+      if(bn>=4){cx=bx/bn;cy=by/bn}
+    }
+    const R=[];for(let a=0;a<N;a++)R.push(ringsAt(a/N*2*Math.PI,cx,cy));
+    // Ausreißer (Pfeil, Kabel, Hand) über Nachbarvergleich entfernen
+    const med=(arr)=>{const v=arr.filter(x=>x!=null).sort((a,b)=>a-b);return v.length?v[v.length>>1]:null};
+    const ok=R.map((r,a)=>{if(!r)return null;const nb=[];for(let k=-12;k<=12;k++){const q=R[(a+k+N)%N];if(q)nb.push(q.dOut)}const m=med(nb);return m&&Math.abs(r.dOut-m)<m*.06?r:null});
+    const valid=ok.filter(Boolean).length;
+    if(valid<N*.35)throw new Error('Ringe nur teilweise sichtbar ('+Math.round(valid/N*100)+' %). Ganze Scheibe ins Bild, Darts raus, Licht prüfen.');
+    // Farbfolge glätten
+    const col=ok.map(r=>r?r.col:0),sm=col.map((c,a)=>{let r1=0,g1=0;for(let k=-3;k<=3;k++){const q=col[(a+k+N)%N];if(q===1)r1++;else if(q===2)g1++}return r1>g1?1:g1>r1?2:0});
+    // Farbwechsel = Segmentgrenzen (Draht)
+    let start=sm.findIndex(c=>c);if(start<0)throw new Error('Keine Segmentfarben erkannt.');
+    let tr=[],last=sm[start],lastI=start;
+    for(let k=1;k<=N;k++){const a=(start+k)%N,c=sm[a];if(!c)continue;if(c!==last){let mid=(lastI+(start+k))/2;tr.push({i:mid%N,from:last,to:c});last=c}lastI=start+k}
+    // zu schmale Stücke (Rauschen) entfernen
+    for(let guard=0;guard<30&&tr.length>2;guard++){
+      const w=tr.map((t,k)=>((tr[(k+1)%tr.length].i-t.i+N)%N)),mw=med(w.slice());
+      const k=w.findIndex(x=>x<mw*.3);if(k<0)break;tr.splice(k,1);tr.splice(k%tr.length,1);
+    }
+    if(tr.length<8)throw new Error('Nur '+tr.length+' Segmentgrenzen erkannt. Scheibe ganz und scharf ins Bild bringen.');
+    const angOf=i=>i/N*2*Math.PI;
+    // Getipptes Feld 20 finden
+    const tx=tu*W,ty=tv*Hh;let ta=Math.atan2(tx-cx,-(ty-cy));if(ta<0)ta+=2*Math.PI;const ti=ta/(2*Math.PI)*N;
+    const segOf=i=>{for(let k=0;k<tr.length;k++){const s=tr[k].i,e=tr[(k+1)%tr.length].i,w=(e-s+N)%N;if(((i-s+N)%N)<w)return k}return 0};
+    let j20=segOf(ti);
+    const segCol=k=>tr[k].to;
+    if(segCol(j20)!==1){ // 20 hat roten Doppel-/Triple-Ring: zum nächsten roten Nachbarn
+      const mid=k=>{const s=tr[k].i,e=tr[(k+1)%tr.length].i;return(s+((e-s+N)%N)/2)%N};
+      const a1=(j20+1)%tr.length,a2=(j20-1+tr.length)%tr.length,d=(m)=>Math.min(Math.abs(mid(m)-ti),N-Math.abs(mid(m)-ti));
+      j20=d(a1)<d(a2)?a1:a2;
+    }
+    // Grenzen den Brett-Winkeln zuordnen (bei voller Runde alle 20, sonst von der 20 aus vorwärts/rückwärts)
+    const assign=[];const L=tr.length;
+    const width=k=>((tr[(k+1)%L].i-tr[k].i+N)%N);
+    if(L===20){for(let m=0;m<20;m++)assign.push({t:(j20+m)%20,m})}
+    else{
+      assign.push({t:j20,m:0});
+      for(let m=1,k=j20;m<20;m++){const nk=(k+1)%L;if(nk===j20)break;const r=width(nk)/width(k);if(r<.4||r>2.5)break;assign.push({t:nk,m});k=nk}
+      for(let m=-1,k=j20;m>-20;m--){const pk=(k-1+L)%L;if(assign.some(a=>a.t===pk))break;const r=width(pk)/width(k);if(r<.4||r>2.5)break;assign.push({t:pk,m});k=pk}
+    }
+    // Messpunkte: an jeder Grenze 4 Ringkanten (je links/rechts vom Draht gemittelt)
+    const pairs=[];const RAD=[['dOut',170],['dIn',162],['tOut',107],['tIn',99]];
+    for(const{t,m}of assign){
+      const ti0=tr[t].i,phi=(m*18-9)*Math.PI/180,del=Math.max(2,Math.min(8,width(t)*.12));
+      const A=ringsAt(angOf(ti0-del),cx,cy),B=ringsAt(angOf(ti0+del),cx,cy);if(!A||!B)continue;
+      for(const[key,rad]of RAD){
+        const pa=[cx+Math.sin(angOf(ti0-del))*A[key],cy-Math.cos(angOf(ti0-del))*A[key]],pb=[cx+Math.sin(angOf(ti0+del))*B[key],cy-Math.cos(angOf(ti0+del))*B[key]];
+        pairs.push([rad*Math.sin(phi),-rad*Math.cos(phi),(pa[0]+pb[0])/2/W,(pa[1]+pb[1])/2/Hh]);
+      }
+    }
+    // Bull-Mitte: rote Pixel nahe der Mitte
+    const tInMed=med(ok.map(r=>r&&r.tIn)),win=tInMed*.3;let bx=0,by=0,bn=0;
+    for(let Y=Math.max(0,cy-win|0);Y<Math.min(Hh,cy+win);Y++)for(let X=Math.max(0,cx-win|0);X<Math.min(W,cx+win);X++)if(cls[Y*W+X]===1&&Math.hypot(X-cx,Y-cy)<win){bx+=X;by+=Y;bn++}
+    if(bn>=4)pairs.push([0,0,bx/bn/W,by/bn/Hh]);
+    if(pairs.length<16)throw new Error('Zu wenige Messpunkte ('+pairs.length+').');
+    // Modell anpassen, Ausreißer entfernen
+    let use=pairs.slice(),M=modelFromPairs(use,1,1),er=pairErrors(use,M.Hi);
+    for(let it=0;it<4;it++){
+      const mdn=er.slice().sort((a,b)=>a-b)[er.length>>1],lim=Math.max(2.5,mdn*3);
+      const keep=use.filter((p,k)=>er[k]<=lim);if(keep.length===use.length||keep.length<16)break;
+      use=keep;M=modelFromPairs(use,1,1);er=pairErrors(use,M.Hi);
+    }
+    const rms=Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),mx=Math.max(...er);
+    return{pairs:use,H:M.H,corr:M.corr,rms,max:mx,n:use.length,segs:assign.length,full:L===20};
+  }
   // ---- Genaue Kalibrierung: großes Bild, Lupe, verschiebbare Punkte, Feinjustierung
   const calM=$('calModal'),calStage=$('calStage'),calV=$('calVideo'),calC=$('calCanvas'),calX=calC.getContext('2d'),loupe=$('calLoupe'),lX=loupe.getContext('2d');
   let cal=null;
@@ -1533,7 +1670,8 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   const CAL_HELP=['die Außenkante des Doppelrings mitten im Feld 20 (oben)','die Außenkante des Doppelrings mitten im Feld 6 (rechts)','die Außenkante des Doppelrings mitten im Feld 3 (unten)','die Außenkante des Doppelrings mitten im Feld 11 (links)','die genaue Mitte des Bullseye (rot)'].concat(CAL_EXTRA.map(n=>'die Außenkante des Doppelrings mitten im Feld '+n));
   function openCal(c){
     if(!c.stream)return;
-    cal={c,pts:(cfg.cams[c.i].pts||[]).map(p=>p.slice()),sel:0,drag:false,raf:0};
+    cal={c,pts:(cfg.cams[c.i].pts||[]).map(p=>p.slice()),sel:0,drag:false,raf:0,auto:null,autoWait:false};
+    const sp=cfg.cams[c.i].pairs;if(sp&&sp.length>=8){const M=modelFromPairs(sp,1,1),er=pairErrors(sp,M.Hi);cal.auto={pairs:sp,H:M.H,corr:M.corr,n:sp.length,rms:Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),max:Math.max(...er),saved:true}}
     cal.sel=cal.pts.length<CAL_MAX?cal.pts.length:0;
     calV.srcObject=c.stream;calV.play().catch(()=>{});
     $('calTitle').textContent='Kamera '+(c.i+1)+' kalibrieren';
@@ -1542,7 +1680,8 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   }
   function closeCal(save){
     if(!cal)return;
-    if(save&&cal.pts.length>=4){cfg.cams[cal.c.i].pts=cal.pts.map(p=>[+p[0].toFixed(5),+p[1].toFixed(5)]);saveCfg();setupCal(cal.c);cal.c.ref=cal.c.empty=null;camStatus(cal.c,'Kalibriert. Tipp ins Bild zeigt das erkannte Feld.','ok');pill()}
+    if(save&&cal.auto){cfg.cams[cal.c.i].pairs=cal.auto.pairs.map(p=>p.map(v=>+v.toFixed(5)));cfg.cams[cal.c.i].pts=null;saveCfg();setupCal(cal.c);cal.c.ref=cal.c.empty=null;camStatus(cal.c,'Automatisch kalibriert ('+cal.auto.n+' Messpunkte, Ø '+cal.auto.rms.toFixed(1)+' mm).','ok');pill()}
+    else if(save&&cal.pts.length>=4){cfg.cams[cal.c.i].pts=cal.pts.map(p=>[+p[0].toFixed(5),+p[1].toFixed(5)]);cfg.cams[cal.c.i].pairs=null;saveCfg();setupCal(cal.c);cal.c.ref=cal.c.empty=null;camStatus(cal.c,'Kalibriert. Tipp ins Bild zeigt das erkannte Feld.','ok');pill()}
     cancelAnimationFrame(cal.raf);calV.srcObject=null;cal=null;calM.hidden=true;
   }
   function sizeCal(){
@@ -1552,16 +1691,21 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     calV.style.width=calC.style.width=w+'px';calV.style.height=calC.style.height=h+'px';
     const dpr=devicePixelRatio||1;calC.width=Math.round(w*dpr);calC.height=Math.round(h*dpr);calX.setTransform(dpr,0,0,dpr,0,0);
   }
-  function calH(){const n=Math.min(cal.pts.length,CAL_MAX);if(n<4)return null;return homography(CAL_PTS_ALL.slice(0,n),cal.pts.slice(0,n))}
+  function calH(){if(cal.auto)return cal.auto.H;const n=Math.min(cal.pts.length,CAL_MAX);if(n<4)return null;return homography(CAL_PTS_ALL.slice(0,n),cal.pts.slice(0,n))}
   // mittlere Abweichung der Punkte zum Modell in mm (Qualität der Kalibrierung)
   function calErr(){
-    const n=cal.pts.length;if(n<5)return null;const H=calH();if(!H)return null;const Hi=inv3(H);
+    if(cal.auto)return{rms:cal.auto.rms,max:cal.auto.max};const n=cal.pts.length;if(n<5)return null;const H=calH();if(!H)return null;const Hi=inv3(H);
     let s2=0,mx=0;cal.pts.forEach(([u,v],k)=>{const[bx,by]=ap(Hi,u,v),d=Math.hypot(bx-CAL_PTS_ALL[k][0],by-CAL_PTS_ALL[k][1]);s2+=d*d;mx=Math.max(mx,d)});
     return{rms:Math.sqrt(s2/n),max:mx};
   }
   function calInfo(){
     const n=cal.pts.length,i=cal.sel;
     let t;
+    $('calSave').disabled=!(cal.auto||n>=4);
+    if(cal.autoBusy){$('calInfo').textContent='Suche Ringe und Segmentgrenzen …';return}
+    if(cal.autoWait){$('calInfo').textContent='Automatisch: Alle Darts aus der Scheibe ziehen, Licht an. Dann einmal grob auf das Feld 20 tippen (irgendwo im Segment der 20).';return}
+    if(cal.auto){const a=cal.auto;$('calInfo').textContent=(a.saved?'Gespeicherte automatische Kalibrierung: ':'Automatisch erkannt: ')+a.n+' Messpunkte'+(a.segs?' an '+a.segs+' von 20 Segmentgrenzen':'')+'. Abweichung Ø '+a.rms.toFixed(1)+' mm, max '+a.max.toFixed(1)+' mm'+(a.rms<1.5?' – sehr gut.':a.rms<3?' – gut.':' – mäßig: Schärfe/Licht prüfen, nochmal versuchen.')+' Blaue Ringe prüfen, dann „Speichern“.';
+      document.querySelectorAll('#calPts button').forEach(b=>{b.disabled=true;b.classList.remove('on')});return}
     if(n<4)t='Punkt '+(n+1)+' von 4: Finger auf '+CAL_HELP[n]+' – die Lupe zeigt die Stelle stark vergrößert. Loslassen setzt den Punkt.';
     else if(i===n&&n<CAL_MAX)t=(n===4?'Optional, macht es genauer: ':'Zusatzpunkt '+(n-4)+' (gleicht die Verzerrung der Linse aus): ')+CAL_HELP[n]+' antippen. Je mehr Punkte rundum, desto genauer – besonders dort, wo oft falsch erkannt wird. Fertig? „Speichern“.';
     else t='Punkt „'+CAL_SHORT[i]+'“ gewählt: ziehen oder mit den Pfeilen fein verschieben. Ziel: blaue Ringe liegen genau auf den Drähten.';
@@ -1575,7 +1719,7 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(!cal)return;
     const W=parseFloat(calC.style.width),Hh=parseFloat(calC.style.height);
     calX.clearRect(0,0,W,Hh);
-    const H=calH();cal.corr=H?makeCorr(H,cal.pts,1,1):null;
+    const H=calH();cal.corr=cal.auto?cal.auto.corr:H?makeCorr(H,cal.pts,1,1):null;
     if(H){
       calX.lineWidth=1.2;
       const ring=r=>{calX.strokeStyle='rgba(63,210,255,.95)';calX.beginPath();for(let k=0;k<=120;k++){const a=k/120*Math.PI*2,[u,v]=fwd(cal.corr,H,r*Math.sin(a),-r*Math.cos(a));k?calX.lineTo(u*W,v*Hh):calX.moveTo(u*W,v*Hh)}calX.stroke()};
@@ -1585,7 +1729,8 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
       calX.fillStyle='#f2b632';calX.font='bold 15px sans-serif';calX.textAlign='center';calX.textBaseline='middle';
       ORDER.forEach((n,i)=>{const a=i*Math.PI/10,[u,v]=fwd(cal.corr,H,188*Math.sin(a),-188*Math.cos(a));calX.fillText(n,u*W,v*Hh)});
     }
-    cal.pts.forEach(([u,v],k)=>{
+    if(cal.auto)cal.auto.pairs.forEach(p=>{calX.fillStyle='#ff3d8b';calX.beginPath();calX.arc(p[2]*W,p[3]*Hh,2.5,0,7);calX.fill()});
+    if(!cal.auto)cal.pts.forEach(([u,v],k)=>{
       const x=u*W,y=v*Hh,on=k===cal.sel;
       calX.strokeStyle=on?'#ff3d8b':'#fff';calX.lineWidth=on?2.5:1.5;
       calX.beginPath();calX.arc(x,y,on?14:10,0,7);calX.stroke();
@@ -1620,6 +1765,14 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
   function calPos(e){const r=calC.getBoundingClientRect();return[Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))]}
   calC.addEventListener('pointerdown',e=>{
     if(!cal)return;e.preventDefault();
+    if(cal.autoBusy)return;
+    if(cal.autoWait){
+      const[u,v]=calPos(e);cal.autoWait=false;cal.autoBusy=true;calInfo();
+      autoDetect(calV,u,v).then(r=>{if(!cal)return;cal.autoBusy=false;cal.auto=r;calInfo()})
+        .catch(err=>{if(!cal)return;cal.autoBusy=false;cal.auto=null;$('calInfo').textContent='Automatik fehlgeschlagen: '+(err&&err.message||err)+' – „🤖 Automatisch“ nochmal tippen oder von Hand kalibrieren.'});
+      return;
+    }
+    if(cal.auto)return;
     const[u,v]=calPos(e),W=parseFloat(calC.style.width),Hh=parseFloat(calC.style.height);
     let near=-1,best=40;
     cal.pts.forEach(([a,b],k)=>{const d=Math.hypot((a-u)*W,(b-v)*Hh);if(d<best){best=d;near=k}});
@@ -1658,7 +1811,8 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     else if(e.key==='Escape')closeCal(false);
     else if(e.key==='Tab'&&cal.pts.length){e.preventDefault();cal.sel=(cal.sel+1)%cal.pts.length;calInfo()}
   });
-  $('calReset').onclick=()=>{if(!cal)return;cal.pts=[];cal.sel=0;cal.done4=false;calInfo()};
+  $('calReset').onclick=()=>{if(!cal)return;cal.pts=[];cal.sel=0;cal.done4=false;cal.auto=null;cal.autoWait=false;calInfo()};
+  $('calAuto').onclick=()=>{if(!cal||cal.autoBusy)return;cal.auto=null;cal.autoWait=true;calInfo()};
   $('calSave').onclick=()=>closeCal(true);
   $('calCancel').onclick=()=>closeCal(false);
   addEventListener('resize',()=>{if(cal)sizeCal()});
@@ -1845,7 +1999,7 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
 
 
 // ---------- Versionsnummer + Update-Hinweis
-const APP_VERSION='1.7';
+const APP_VERSION='1.8';
 const APP_DATE='17.12.2026';
 (function(){
   const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
