@@ -98,6 +98,7 @@ button.primary{background:var(--accent);color:#1a1405;border-color:var(--accent)
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .darts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .dart{font-family:var(--mono);font-weight:700;font-size:20px;text-align:center;padding:8px 0;border-radius:6px;background:var(--bg);border:1px dashed var(--line);color:var(--muted)}
+.dart.unsure{border-color:#ff9a1f!important;color:#ff9a1f}
 .dart.on{border-style:solid;border-color:var(--accent);color:var(--fg)}
 .turnSum{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .turnSum b{font-family:var(--mono);font-size:22px;color:var(--accent)}
@@ -516,6 +517,7 @@ function renderDarts(){
       <circle r="2.2" fill="#000" opacity=".75"/>
       <g transform="translate(9 7)" opacity=".38" filter="url(#dartSh)">${dartSVG('#000')}</g>
       ${dartSVG(col,'url(#barrel)','url(#shaft)')}
+      ${d.unsure?'<circle r="9" fill="none" stroke="#ff9a1f" stroke-width="2.5" stroke-dasharray="4 3"/>':''}
     </g></g>`;
   }).join('');
 }
@@ -1107,7 +1109,7 @@ function render(){
 
   const p=st.players[st.cur];
   document.getElementById('turnLbl').textContent='Am Wurf: '+p.name;
-  document.getElementById('darts').innerHTML=[0,1,2].map(i=>{const d=st.turn[i];return`<div class="dart ${d?'on':''}">${d?d.c:'–'}</div>`}).join('');
+  document.getElementById('darts').innerHTML=[0,1,2].map(i=>{const d=st.turn[i];return`<div class="dart ${d?'on':''}${d&&d.unsure?' unsure':''}" title="${d&&d.unsure?'Knapp am Draht – bitte prüfen':''}">${d?d.c+(d.unsure?' ?':''):'–'}</div>`}).join('');
   const sum=st.turn.reduce((s,d)=>s+d.pts,0);
   const info=document.getElementById('turnInfo');
   if(st.bust){info.innerHTML='<span class="bust">Überworfen – Punkte zurück</span>'}
@@ -1509,19 +1511,29 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     const k=classify(pick.x,pick.y);
     const per=hits.map(h=>{const q=classify(h.x,h.y);return'K'+(h.cam+1)+': '+(q?code(q.n,q.m):'0')}).join(' · ');
     if(!k){throwDart(0,1);if(st.turn.length)st.turn[st.turn.length-1].cam=1;status('Daneben erkannt ('+per+')','');return}
-    throwDart(k.n,k.m,boardPos(k));if(st.turn.length)st.turn[st.turn.length-1].cam=1;save();
-    status('Erkannt: '+code(k.n,k.m)+'  ('+per+')  – falsch? Pfeil verschieben','ok');
+    // Wie knapp am Draht? Abstand zur nächsten Feldgrenze in mm
+    const rr=Math.hypot(pick.x,pick.y);let margin=Math.min(...[REAL.bull,REAL.obull,REAL.tIn,REAL.tOut,REAL.dIn,REAL.dOut].map(q=>Math.abs(rr-q)));
+    if(rr>REAL.obull){let an=Math.atan2(pick.x,-pick.y);if(an<0)an+=2*Math.PI;const st18=Math.PI/10,off=((an+st18/2)%st18);margin=Math.min(margin,Math.min(off,st18-off)*rr)}
+    const codes=new Set(hits.map(h=>{const q=classify(h.x,h.y);return q?code(q.n,q.m):'0'}));
+    const unsure=margin<1.2||(use.length>=2&&codes.size>1&&margin<3);
+    throwDart(k.n,k.m,boardPos(k));if(st.turn.length){const d=st.turn[st.turn.length-1];d.cam=1;if(unsure)d.unsure=1}save();render();
+    if(unsure){status('⚠ Erkannt: '+code(k.n,k.m)+' – sehr knapp am Draht ('+margin.toFixed(1)+' mm). Bitte prüfen, ggf. Pfeil verschieben.  ('+per+')','warn');toast('⚠ '+code(k.n,k.m)+' – knapp, bitte prüfen',true)}
+    else status('Erkannt: '+code(k.n,k.m)+'  ('+per+', '+margin.toFixed(1)+' mm vom Draht)','ok');
   }
 
   function loop(){
     for(const c of cams){
       if(c.i>=cfg.n||!c.stream||c.video.readyState<2)continue;
       const g=grab(c);
+      c.hist=(c.hist||[]).concat([g]).slice(-3);
       if(!c.ref)c.ref=g;if(!c.empty)c.empty=g;
       if(c.prev){
         const mv=diffMask(c,g,c.prev,false).c,moving=mv>PW*c.PH*.0025;
         if(moving){c.stable=0;c.moving=true}else c.stable++;
-        if(c.moving&&c.stable===6){c.moving=false;if(c.H&&cfg.auto)report(c,evaluate(c,g));else c.ref=g}
+        if(c.moving&&c.stable===6){c.moving=false;
+          // die letzten ruhigen Bilder mitteln = weniger Bildrauschen bei der Spitzensuche
+          let ga=g;if(c.hist.length===3){ga=new Uint8ClampedArray(g.length);const[h0,h1,h2]=c.hist;for(let i=0;i<g.length;i++)ga[i]=(h0[i]+h1[i]+h2[i]+1)/3}
+          if(c.H&&cfg.auto)report(c,evaluate(c,ga));else c.ref=ga}
         // Licht ändert sich langsam: alle ~3 s Ruhe die Referenz nachführen, wenn sich nichts Echtes getan hat
         else if(!c.moving&&c.stable>0&&c.stable%40===0&&c.ref&&!win){
           const d=diffMask(c,g,c.ref,true).c;if(d<Math.max(12,c.maskCount*.0004)){c.ref=g;if(c.empty&&!(c.dmask&&c.dmask.some(v=>v)))c.empty=g}
@@ -1557,14 +1569,16 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     // mehrere Bilder mitteln = weniger Rauschen
     const F=6,acc=new Float32Array(W*Hh*3);
     for(let f=0;f<F;f++){x.drawImage(video,0,0,W,Hh);const d=x.getImageData(0,0,W,Hh).data;for(let i=0,j=0;i<acc.length;i+=3,j+=4){acc[i]+=d[j];acc[i+1]+=d[j+1];acc[i+2]+=d[j+2]}await new Promise(r=>setTimeout(r,60))}
+    const hdist=(a,b)=>{const d=Math.abs(a-b)%360;return d>180?360-d:d};
+    function detect(P){
     // Rot / Grün erkennen (Doppel-, Triple-Ring, Bull)
     const cls=new Uint8Array(W*Hh);let n=0;
     for(let p=0,i=0;p<W*Hh;p++,i+=3){
       const r=acc[i]/F,g=acc[i+1]/F,b=acc[i+2]/F,mx=Math.max(r,g,b),mn=Math.min(r,g,b),dd=mx-mn;
-      if(mx<35||dd/mx<.28)continue;
-      let h=mx===r?((g-b)/dd+6)%6:mx===g?(b-r)/dd+2:(r-g)/dd+4;h*=60;
+      if(mx<P.vmin||dd/mx<Math.min(P.rS,P.gS))continue;
+      let h=mx===r?((g-b)/dd+6)%6:mx===g?(b-r)/dd+2:(r-g)/dd+4;h*=60;const sat=dd/mx;
       // Rot eng fassen, sonst zählt helles Sisal (beige) mit
-      if((h<=18||h>=330)&&dd/mx>=.42&&r>g*1.5){cls[p]=1;n++}else if(h>=75&&h<=175&&g>r*1.15){cls[p]=2;n++}
+      if(hdist(h,P.rH)<=P.rW&&sat>=P.rS&&r>g*P.rR){cls[p]=1;n++}else if(hdist(h,P.gH)<=P.gW&&sat>=P.gS&&g>r*P.gR){cls[p]=2;n++}
     }
     if(n<400)throw new Error('Keine roten/grünen Ringe gefunden. Licht, Schärfe und Bildausschnitt prüfen.');
     // Startpunkt: getrimmter Schwerpunkt der farbigen Pixel
@@ -1677,7 +1691,29 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
       use=keep;M=modelFromPairs(use,1,1,asp);er=pairErrors(use,M,true);
     }
     const rms=Math.sqrt(er.reduce((s,v)=>s+v*v,0)/er.length),mx=Math.max(...er);
-    return{pairs:use,M,rms,max:mx,n:use.length,segs:assign.length,full:L===20,k:M.k};
+    // Farben der gefundenen Ringe lernen (für den 2. Durchgang mit angepassten Schwellen)
+    const learn={r:[],g:[]};
+    for(let a=0;a<N;a+=6){const r0=ok[a];if(!r0)continue;const th=a/N*2*Math.PI;
+      for(const[t0,t1]of[[r0.dIn+1,r0.dOut-1],[r0.tIn+1,r0.tOut-1]])for(let t=t0;t<=t1;t+=1){const X=Math.round(cx+Math.sin(th)*t),Y=Math.round(cy-Math.cos(th)*t),p=Y*W+X;if(p<0||p>=W*Hh)continue;
+        const i=p*3,rr=acc[i]/F,gg=acc[i+1]/F,bb=acc[i+2]/F,mx2=Math.max(rr,gg,bb),dd2=mx2-Math.min(rr,gg,bb);if(!dd2)continue;
+        let h=mx2===rr?((gg-bb)/dd2+6)%6:mx2===gg?(bb-rr)/dd2+2:(rr-gg)/dd2+4;h*=60;const o={h,s:dd2/mx2,v:mx2,rg:rr/(gg+1),gr:gg/(rr+1)};if(cls[p]===1)learn.r.push(o);else if(cls[p]===2)learn.g.push(o)}}
+    return{pairs:use,M,rms,max:mx,n:use.length,segs:assign.length,full:L===20,k:M.k,learn};
+    }
+    // Durchgang 1 mit Standardwerten (bei Misserfolg lockerer), Durchgang 2 mit gelernten Ringfarben
+    const P1={vmin:35,rH:0,rW:18,rS:.42,rR:1.5,gH:125,gW:50,gS:.28,gR:1.15},P0={vmin:28,rH:0,rW:25,rS:.3,rR:1.3,gH:125,gW:58,gS:.2,gR:1.08};
+    let res=null,err=null;
+    for(const P of[P1,P0]){try{res=detect(P);break}catch(e){err=e}}
+    if(!res)throw err;
+    const st=(arr,key)=>{const v=arr.map(o=>o[key]).sort((a,b)=>a-b);return v.length?v[v.length>>1]:null};
+    const circ=arr=>{let sx=0,sy=0;arr.forEach(o=>{sx+=Math.cos(o.h*Math.PI/180);sy+=Math.sin(o.h*Math.PI/180)});let m=Math.atan2(sy,sx)*180/Math.PI;if(m<0)m+=360;const d=arr.map(o=>hdist(o.h,m)).sort((a,b)=>a-b);return{m,spread:d[Math.floor(d.length*.9)]||15}};
+    if(res.learn.r.length>40&&res.learn.g.length>40){
+      const cr=circ(res.learn.r),cg=circ(res.learn.g);
+      const P2={vmin:Math.max(20,Math.min(st(res.learn.r,'v'),st(res.learn.g,'v'))*.35),
+        rH:cr.m,rW:Math.max(10,Math.min(28,cr.spread*1.4)),rS:Math.max(.18,st(res.learn.r,'s')*.55),rR:Math.max(1.15,Math.min(1.6,st(res.learn.r,'rg')*.6)),
+        gH:cg.m,gW:Math.max(18,Math.min(55,cg.spread*1.4)),gS:Math.max(.15,st(res.learn.g,'s')*.55),gR:Math.max(1.03,Math.min(1.3,st(res.learn.g,'gr')*.6))};
+      try{const r2=detect(P2);if(r2.n>res.n||(r2.n===res.n&&r2.rms<res.rms))res=r2}catch(e){}
+    }
+    delete res.learn;return res;
   }
   // ---- Genaue Kalibrierung: großes Bild, Lupe, verschiebbare Punkte, Feinjustierung
   const calM=$('calModal'),calStage=$('calStage'),calV=$('calVideo'),calC=$('calCanvas'),calX=calC.getContext('2d'),loupe=$('calLoupe'),lX=loupe.getContext('2d');
@@ -2019,7 +2055,7 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
 
 
 // ---------- Versionsnummer + Update-Hinweis
-const APP_VERSION='1.9';
+const APP_VERSION='2.0';
 const APP_DATE='17.12.2026';
 (function(){
   const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
