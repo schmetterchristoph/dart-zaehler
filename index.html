@@ -52,6 +52,8 @@ body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px
 .learnInfo{font-size:14px;color:var(--muted)}
 .testBox{font-size:16px;display:flex;flex-direction:column;gap:6px}
 .testTarget{font-family:var(--mono);font-weight:700;font-size:34px;color:var(--accent)}
+.testCenter{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.testAgain{font-size:13px;color:#ff9a1f}
 .testLog{display:flex;gap:6px;flex-wrap:wrap;font-family:var(--mono);font-size:13px}
 .testLog .ok{color:var(--ok)}.testLog .bad{color:var(--bad)}
 .bouncePill{background:#ff9a1f;color:#2a1600}
@@ -368,7 +370,7 @@ svg#board{-webkit-touch-callout:none}
         <b>Lernen &amp; Prüfen</b>
         <div class="learnInfo" id="learnInfo"></div>
         <div class="camCtl"><button type="button" id="testStart">🎯 Prüfmodus starten</button><button type="button" id="learnReset">Gelerntes löschen</button></div>
-        <div class="testBox" id="testBox" hidden>Stecke einen Pfeil in: <span class="testTarget" id="testTarget">–</span> <button type="button" id="testSkip">Anderes Feld</button><div class="testLog" id="testLog"></div></div>
+        <div class="testBox" id="testBox" hidden>Stecke einen Pfeil genau in: <span class="testTarget" id="testTarget">–</span><label class="testCenter"><input type="checkbox" id="testCenter" checked> Ich stecke die Pfeile von Hand genau in die Feldmitte (lernt viel schneller)</label><span class="testAgain" id="testAgain" hidden>Nochmal dasselbe Feld – prüft, ob das Gelernte sitzt.</span> <button type="button" id="testSkip">Anderes Feld</button><div class="testLog" id="testLog"></div></div>
       </div>
     </div>
     <div class="camGrid" id="camGrid"></div>
@@ -564,12 +566,12 @@ function inZone(p,z){
 const REAL_MM={bull:6.35,obull:15.9,tIn:99,tOut:107,dIn:162,dOut:170};
 const LEARN=(function(){
   const KEY='dart-learn';
-  let d={s:[],cam:{},test:{n:0,ok:0},bounce:0};
+  let d={s:[],cam:{},test:{n:0,ok:0},bounce:0,ts:[],model:null,fit:null};
   try{Object.assign(d,JSON.parse(localStorage.getItem(KEY))||{})}catch(e){}
   const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(d))}catch(e){}};
   // nächster Punkt im (echten) Feld n/m zum Punkt (x,y), leicht nach innen versetzt
   function targetInField(n,m,x,y){
-    const R=REAL_MM,mg=1.2;let r=Math.hypot(x,y),a=Math.atan2(x,-y);if(a<0)a+=2*Math.PI;
+    const R=REAL_MM,mg=arguments[4]||1.2;let r=Math.hypot(x,y),a=Math.atan2(x,-y);if(a<0)a+=2*Math.PI;
     if(n===25){const lim=m===2?[0,R.bull-mg]:[R.bull+mg,R.obull-mg];r=Math.min(lim[1],Math.max(lim[0],r));return[r*Math.sin(a),-r*Math.cos(a)]}
     if(n===0)return null;
     const zones={1:[[R.obull+mg,R.tIn-mg],[R.tOut+mg,R.dIn-mg]],3:[[R.tIn+mg,R.tOut-mg]],2:[[R.dIn+mg,R.dOut-mg]]}[m];
@@ -578,20 +580,106 @@ const LEARN=(function(){
       let da=((a-c+3*Math.PI)%(2*Math.PI))-Math.PI;da=Math.max(-half,Math.min(half,da));const aa=c+da,px=rr*Math.sin(aa),py=-rr*Math.cos(aa),dist=Math.hypot(px-x,py-y);if(dist<bd){bd=dist;best=[px,py]}}
     return best;
   }
+  // Ring/Sektor des Zielfelds (nächstgelegener Teil bei Einfach-Feldern): Mitte und Breite
+  function fieldZone(n,m,x,y,zi){
+    const R=REAL_MM;if(n===0)return null;const r=Math.hypot(x,y);
+    if(n===25)return m===2?{rc:0,rw:R.bull*1.4,full:1}:{rc:(R.bull+R.obull)/2,rw:R.obull-R.bull,full:1};
+    const zs=m===3?[[R.tIn,R.tOut]]:m===2?[[R.dIn,R.dOut]]:[[R.obull,R.tIn],[R.tOut,R.dIn]];
+    let z=zs[0];if(zs.length>1&&zi!=null)z=zs[zi];else if(zs.length>1)z=Math.abs(r-(zs[0][0]+zs[0][1])/2)-(zs[0][1]-zs[0][0])/2<Math.abs(r-(zs[1][0]+zs[1][1])/2)-(zs[1][1]-zs[1][0])/2?zs[0]:zs[1];
+    let a=Math.atan2(x,-y);const c=ORDER.indexOf(n)*Math.PI/10;let da=((c-a+3*Math.PI)%(2*Math.PI))-Math.PI;
+    return{rc:(z[0]+z[1])/2,rw:z[1]-z[0],da,aw:Math.PI/10};
+  }
+  function fieldCenter(n,m,z,x,y){if(n===25)return m===2?[0,0]:null;const Z=fieldZone(n,m,x,y,z);if(!Z)return null;const a=ORDER.indexOf(n)*Math.PI/10;return[Z.rc*Math.sin(a),-Z.rc*Math.cos(a)]}
+  // Feld eines Punktes (mm, Scheibenmitte 0/0, oben = 20)
+  function fieldOf(x,y){const R=REAL_MM,r=Math.hypot(x,y);if(r>R.dOut)return'0';if(r<=R.bull)return'BULL';if(r<=R.obull)return'25';
+    let a=Math.atan2(x,-y);if(a<0)a+=2*Math.PI;const n=ORDER[Math.floor((a+Math.PI/20)/(Math.PI/10))%20];return(r<=R.tIn?'':r<=R.tOut?'T':r<=R.dIn?'':'D')+n}
+  const codeOf=(n,m)=>n===25?(m===2?'BULL':'25'):(m===3?'T':m===2?'D':'')+n;
+  // Systematische Korrektur je Kamera: Verschiebung + Drehung/Streckung (6 Werte, in mm)
+  function camCorrP(p,x,y){if(!p)return[x,y];const u=x/170,v=y/170;return[x+p[0]+p[1]*u+p[2]*v,y+p[3]+p[4]*u+p[5]*v]}
+  function camCorr(cam,x,y){return camCorrP(d.model&&d.model[cam],x,y)}
+  // gleiche Fusion wie bei der Erkennung, zusätzlich die Ableitung nach jedem Kamerapunkt
+  function fuseJ(hs){
+    if(hs.length===1)return{x:hs[0].x,y:hs[0].y,M:[[1,0,0,1]]};
+    let a=[0,0,0,0];const Q=hs.map(h=>{const nx=-h.dy,ny=h.dx,w=reliability(h.cam)/(h.mmpx*h.mmpx),e=.02*w;const q=[w*nx*nx+e,w*nx*ny,w*nx*ny,w*ny*ny+e];for(let i=0;i<4;i++)a[i]+=q[i];return q});
+    const det=a[0]*a[3]-a[1]*a[2],inv=[a[3]/det,-a[1]/det,-a[2]/det,a[0]/det];
+    const M=Q.map(q=>[inv[0]*q[0]+inv[1]*q[2],inv[0]*q[1]+inv[1]*q[3],inv[2]*q[0]+inv[3]*q[2],inv[2]*q[1]+inv[3]*q[3]]);
+    let x=0,y=0;hs.forEach((h,k)=>{const m=M[k];x+=m[0]*h.x+m[1]*h.y;y+=m[2]*h.x+m[3]*h.y});return{x,y,M};
+  }
+  function reliability(cam){const c=d.cam[cam];if(!c)return 1;return Math.max(.25,Math.min(1,(c.g+3)/(c.g+c.b+3)))}
+  function solve(A,b){const n=b.length,M=A.map((r,i)=>r.concat([b[i]]));
+    for(let i=0;i<n;i++){let p=i;for(let k=i+1;k<n;k++)if(Math.abs(M[k][i])>Math.abs(M[p][i]))p=k;[M[i],M[p]]=[M[p],M[i]];const v=M[i][i]||1e-12;
+      for(let k=i+1;k<n;k++){const f=M[k][i]/v;if(f)for(let j=i;j<=n;j++)M[k][j]-=f*M[i][j]}}
+    const x=new Array(n).fill(0);for(let i=n-1;i>=0;i--){let t=M[i][n];for(let j=i+1;j<n;j++)t-=M[i][j]*x[j];x[i]=t/(M[i][i]||1e-12)}return x}
+  // Punkt eines gespeicherten Wurfs mit Parametern th berechnen
+  function samplePoint(s,th,idx){
+    const hs=s.h.map(h=>{const o=idx?idx[h[0]]:-1,p=o>=0&&th?th.slice(o,o+6):null,[x,y]=camCorrP(p,h[1],h[2]);return{cam:h[0],x,y,dx:h[3],dy:h[4],mmpx:h[5],u:h[1]/170,v:h[2]/170,o}});
+    return{F:fuseJ(hs),hs};
+  }
+  // Aus allen Prüfwürfen (Pfeil steckt sicher im Zielfeld) die Kamera-Korrekturen schätzen
+  function fit(){
+    const S=d.ts;if(S.length<6){d.model=null;d.fit=S.length?{n:S.length,before:S.filter(s=>fieldOf(...(o=>[o.x,o.y])(samplePoint(s).F))===codeOf(s.n,s.m)).length,after:null}:null;return}
+    const camsK=[...new Set(S.flatMap(s=>s.h.map(h=>h[0])))].sort((a,b)=>a-b),idx={};camsK.forEach((c,i)=>idx[c]=i*6);const P=camsK.length*6;
+    let th=new Array(P).fill(0);const lam=1/36,lamS=Math.max(.3,30/S.length);      // Vorwissen: Verschiebung meist unter ~6 mm, Drehung/Streckung erst mit vielen Würfen
+    for(let it=0;it<15;it++){
+      const A=Array.from({length:P},()=>new Array(P).fill(0)),b=new Array(P).fill(0);
+      const add=(g,val,w)=>{for(let i=0;i<P;i++){if(!g[i])continue;b[i]+=w*g[i]*val;for(let j=0;j<P;j++)if(g[j])A[i][j]+=w*g[i]*g[j]}};
+      for(const s of S){
+        const{F,hs}=samplePoint(s,th,idx);const Z=fieldZone(s.n,s.m,F.x,F.y,s.z);if(!Z)continue;
+        const g0=new Array(P).fill(0),g1=new Array(P).fill(0);
+        hs.forEach((h,k)=>{const m=F.M[k],o=h.o,B=[1,h.u,h.v];for(let j=0;j<3;j++){g0[o+j]+=m[0]*B[j];g0[o+3+j]+=m[1]*B[j];g1[o+j]+=m[2]*B[j];g1[o+3+j]+=m[3]*B[j]}});
+        const r=Math.max(Math.hypot(F.x,F.y),1),er=[F.x/r,F.y/r],et=[-F.y/r,F.x/r];
+        const gr=g0.map((v,i)=>er[0]*v+er[1]*g1[i]),gt=g0.map((v,i)=>et[0]*v+et[1]*g1[i]);
+        // Der echte Punkt liegt irgendwo im Feld: Feldmitte als Schätzung, gewichtet nach Feldbreite
+        let vr=Z.rc-r,vt=Z.full?0:r*Z.da;
+        // mittig gesteckt: Feldmitte ist auf ~2 mm bekannt, sonst nur „irgendwo im Feld“
+        const sr=s.c&&!(s.n===25&&s.m===1)?1.6:Z.rw/Math.sqrt(12)+.6,st=Z.full?1e9:s.c?2.2:r*Z.aw/Math.sqrt(12)+.6;
+        const rob=1/(1+((vr/sr)**2+(vt/st)**2)/16);            // grobe Fehlerkennungen dämpfen
+        add(gr,vr,rob/(sr*sr));if(!Z.full)add(gt,vt,rob/(st*st));
+        // und er liegt sicher innerhalb der Drähte
+        const T=targetInField(s.n,s.m,F.x,F.y,1.2);if(T){const ex=T[0]-F.x,ey=T[1]-F.y;if(Math.hypot(ex,ey)>1e-6){add(g0,ex,rob*.5);add(g1,ey,rob*.5)}}
+      }
+      for(let i=0;i<P;i++){const l=i%3?lamS:lam;A[i][i]+=l;b[i]-=l*th[i]}
+      const dl=solve(A,b);let mx=0;dl.forEach((v,i)=>{th[i]+=v;mx=Math.max(mx,Math.abs(v))});if(mx<.003)break;
+    }
+    // Sicherheitsgrenze: höchstens 12 mm Verschiebung irgendwo auf der Scheibe
+    camsK.forEach(c=>{const o=idx[c],p=th.slice(o,o+6);let mx=0;for(const[x,y]of[[170,0],[-170,0],[0,170],[0,-170],[0,0]]){const[a,b]=camCorrP(p,x,y);mx=Math.max(mx,Math.hypot(a-x,b-y))}if(mx>12)for(let j=0;j<6;j++)th[o+j]*=12/mx});
+    const count=t=>S.filter(s=>{const F=samplePoint(s,t,idx).F;return fieldOf(F.x,F.y)===codeOf(s.n,s.m)}).length;
+    const before=count(null),after=count(th);
+    const ce=t=>{let e=0,k=0;for(const s of S){if(!s.c)continue;const F=samplePoint(s,t,idx).F,C=fieldCenter(s.n,s.m,s.z,F.x,F.y);if(C){e+=(C[0]-F.x)**2+(C[1]-F.y)**2;k++}}return k?e/k:null};
+    const c0=ce(null),c1=ce(th),closer=c0!=null&&c1<c0*.8;
+    if(after>before||(after>=before&&(S.length>=15||closer))){d.model={};camsK.forEach(c=>d.model[c]=th.slice(idx[c],idx[c]+6).map(v=>+v.toFixed(3)))}else d.model=null;
+    d.fit={n:S.length,before,after:Math.max(after,before)};
+    // Rest-Abweichungen der mittig gesteckten Pfeile als örtliche Feinkorrektur
+    const useTh=d.model?th:null;d.res=[];
+    for(const s of S){if(!s.c||(s.n===25&&s.m===1))continue;const F=samplePoint(s,useTh,idx).F,C=fieldCenter(s.n,s.m,s.z,F.x,F.y);if(!C)continue;
+      const dx=C[0]-F.x,dy=C[1]-F.y;if(Math.hypot(dx,dy)<12)d.res.push({x:+F.x.toFixed(1),y:+F.y.toFixed(1),dx:+dx.toFixed(2),dy:+dy.toFixed(2)})}
+  }
   return{
     get data(){return d},
+    fieldOf,camCorr,
+    // sicherer Wurf: Pfeil steckt in Feld n/m; h = [[Kamera,x,y,dx,dy,mmpx],...] Rohwerte
+    addSample(n,m,h,src,c,z){if(!h||!h.length)return;const q={n,m,h,src:src||'t'};if(c)q.c=1;if(z!=null)q.z=z;d.ts.push(q);if(d.ts.length>600)d.ts.shift();fit();save()},
+    // Zustand der gespeicherten Würfe mit dem aktuellen Modell (für die Karte)
+    samples(){const idx={},th=[];Object.keys(d.model||{}).forEach((c,i)=>{idx[c]=i*6;th.push(...d.model[c])});
+      return d.ts.map(s=>{const F=samplePoint(s,d.model?th:null,d.model?idx:null).F;return{x:F.x,y:F.y,ok:fieldOf(F.x,F.y)===codeOf(s.n,s.m),k:codeOf(s.n,s.m)}})},
+    badFields(){const b={};this.samples().forEach(q=>{if(!q.ok)b[q.k]=(b[q.k]||0)+1});return b},
     // gelernte Verschiebung an der Stelle (x,y) in mm
     correctionAt(x,y){
+      let ux=0,uy=0;
+      if(d.res&&d.res.length){let w2=0,ax=0,ay=0;for(const q of d.res){const w=Math.exp(-((q.x-x)**2+(q.y-y)**2)/(2*15*15));w2+=w;ax+=w*q.dx;ay+=w*q.dy}
+        if(w2){const dm=w2/(w2+1.5);ux=ax/w2*dm;uy=ay/w2*dm}}
       let sw=0,sx=0,sy=0;for(const q of d.s){const w=Math.exp(-((q.x-x)**2+(q.y-y)**2)/(2*22*22));sw+=w;sx+=w*q.dx;sy+=w*q.dy}
-      if(!sw)return[0,0];const damp=sw/(sw+.6);let dx=sx/sw*damp,dy=sy/sw*damp;const m=Math.hypot(dx,dy);if(m>8){dx*=8/m;dy*=8/m}return[dx,dy];
+      if(!sw){const mm=Math.hypot(ux,uy);return mm>4?[ux*4/mm,uy*4/mm]:[ux,uy]}
+      if(!sw)return[0,0];const damp=sw/(sw+.6);let dx=sx/sw*damp+ux,dy=sy/sw*damp+uy;const m=Math.hypot(dx,dy);if(m>8){dx*=8/m;dy*=8/m}return[dx,dy];
     },
     // aus einer Korrektur lernen: erkannter Rohpunkt (fx,fy) gehört eigentlich ins Feld n/m
     learnField(fx,fy,n,m){const t=targetInField(n,m,fx,fy);if(!t)return false;const dx=t[0]-fx,dy=t[1]-fy;if(Math.hypot(dx,dy)>25)return false;d.s.push({x:+fx.toFixed(1),y:+fy.toFixed(1),dx:+dx.toFixed(2),dy:+dy.toFixed(2)});if(d.s.length>400)d.s.shift();save();return true},
     camResult(cam,ok){const c=d.cam[cam]||(d.cam[cam]={g:0,b:0});ok?c.g++:c.b++;save()},
-    reliability(cam){const c=d.cam[cam];if(!c)return 1;return Math.max(.25,Math.min(1,(c.g+3)/(c.g+c.b+3)))},
+    reliability,
     testResult(ok){d.test.n++;if(ok)d.test.ok++;save()},
     bounce(){d.bounce++;save()},
-    reset(){d={s:[],cam:{},test:{n:0,ok:0},bounce:0};save()},
+    reset(){d={s:[],cam:{},test:{n:0,ok:0},bounce:0,ts:[],model:null,fit:null,res:[]};save()},
+    refit(){fit();save()},
     targetInField
   };
 })();
@@ -611,10 +699,11 @@ function correctDart(i,seg,pos){
   }
   replaying=false;
   // Kamera-Daten der Pfeile behalten
-  st.turn.forEach((d,j)=>{const o=turn[j];if(o&&o.cam){d.cam=o.cam;d.hits=o.hits;d.fx=o.fx;d.fy=o.fy;d.learned=o.learned;d.unsure=o.unsure&&j!==i?o.unsure:0}});
+  st.turn.forEach((d,j)=>{const o=turn[j];if(o&&o.cam){d.cam=o.cam;d.hits=o.hits;d.raw=o.raw;d.fx=o.fx;d.fy=o.fy;d.learned=o.learned;d.unsure=o.unsure&&j!==i?o.unsure:0}});
   const nd=st.turn[i];
   // Aus der Korrektur lernen (nur bei Kamera-Würfen, nur wenn sich das Feld geändert hat)
   if(old&&old.cam&&old.fx!=null&&nd&&seg&&old.c!==nd.c){
+    if(old.raw)LEARN.addSample(seg.n,seg.m,old.raw,'k');
     if(LEARN.learnField(old.fx,old.fy,seg.n,seg.m))toast('Gelernt: '+old.c+' → '+nd.c);
     (old.hits||[]).forEach(h=>LEARN.camResult(h.c,h.k===nd.c));nd.learned=1;
   }
@@ -1528,16 +1617,24 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     win.res=win.res.filter(x=>x.cam!==c.i);win.res.push(r);
   }
   // ---- Prüfmodus und Lernanzeige
-  const TEST={on:false,t:null,log:[]};
+  const TEST={on:false,t:null,log:[],center:(()=>{try{return localStorage.getItem('dart-testcenter')!=='0'}catch(e){return true}})()};
+  // Zielfeld wählen: wenig geprüfte Felder, schmale Felder (Doppel/Triple) und Problemfelder bevorzugt
   function randTarget(){
-    const r=Math.random();if(r<.06)return{n:25,m:r<.03?2:1};
-    const n=ORDER[Math.random()*20|0],q=Math.random();return{n,m:q<.35?2:q<.7?3:1};
+    if(TEST.retry){const t=TEST.retry;TEST.retry=null;TEST.again=true;return t}
+    const cnt={};LEARN.data.ts.forEach(q=>{const k=code(q.n,q.m);cnt[k]=(cnt[k]||0)+1});
+    const bad=LEARN.badFields(),last=TEST.t?code(TEST.t.n,TEST.t.m):'';let best=null,bs=-1;
+    const cand=[{n:25,m:2,w:.8},{n:25,m:1,w:.4}];ORDER.forEach(n=>{cand.push({n,m:2,w:1.3},{n,m:3,w:1.3},{n,m:1,z:0,w:.5},{n,m:1,z:1,w:.5})});
+    for(const c of cand){const k=code(c.n,c.m);if(k===last)continue;const sc=c.w/(1+(cnt[k]||0))+(bad[k]?1.5:0)+Math.random()*.5;if(sc>bs){bs=sc;best=c}}
+    return{n:best.n,m:best.m,z:best.z};
   }
-  function nextTarget(){if(!TEST.on)return;TEST.t=randTarget();const t=code(TEST.t.n,TEST.t.m);$('testTarget').textContent=t;say('Bitte '+dartWord(TEST.t.n,TEST.t.m));learnUI()}
+  function nextTarget(){if(!TEST.on)return;TEST.t=randTarget();const zt=TEST.t.z==null?'':TEST.t.z?' außen':' innen',t=code(TEST.t.n,TEST.t.m)+zt;$('testTarget').textContent=t;$('testAgain').hidden=!TEST.again;say((TEST.again?'Nochmal ':'Bitte ')+dartWord(TEST.t.n,TEST.t.m)+zt);learnUI()}
   function learnUI(){
     const d=LEARN.data,el=$('learnInfo');if(!el)return;
     const camTxt=Object.keys(d.cam).sort().map(k=>{const c=d.cam[k],n=c.g+c.b;return'K'+(+k+1)+': '+(n?Math.round(c.g/n*100)+' % ('+n+')':'–')}).join(' · ')||'noch keine Daten';
-    el.textContent='Gelernt aus '+d.s.length+' Korrekturen. Kameras richtig: '+camTxt+(d.test.n?' · Prüfmodus: '+d.test.ok+' von '+d.test.n+' richtig ('+(d.test.ok/d.test.n*100).toFixed(1)+' %)':'');
+    const f=d.fit,fields=new Set(d.ts.map(q=>code(q.n,q.m))).size;
+    el.innerHTML='<b>'+d.ts.length+' sichere Würfe</b> gespeichert ('+fields+' von 62 Feldern). '+
+      (f&&f.after!=null?'Mit dem Gelernten jetzt <b>'+f.after+' von '+f.n+' richtig ('+(f.after/f.n*100).toFixed(1)+' %)</b>, ohne wären es '+f.before+'. ':f?'Ab 6 Würfen wird gerechnet. ':'')+
+      '<br>Kameras richtig: '+camTxt+(d.test.n?' · Prüfmodus live: '+d.test.ok+' von '+d.test.n+' ('+(d.test.ok/d.test.n*100).toFixed(1)+' %)':'')+' · Örtliche Korrekturen: '+d.s.length;
     $('testLog').innerHTML=TEST.log.map(l=>`<span class="${l.ok?'ok':'bad'}">${l.ok?'✓':'✗'} ${l.want}${l.ok?'':' → '+l.got}</span>`).join('');
     drawLearnMap();
   }
@@ -1546,17 +1643,20 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     x.clearRect(0,0,S,S);x.strokeStyle='rgba(140,150,160,.6)';x.lineWidth=1;
     [REAL.bull,REAL.obull,REAL.tIn,REAL.tOut,REAL.dIn,REAL.dOut].forEach(r=>{x.beginPath();x.arc(m,m,r*sc,0,7);x.stroke()});
     for(let i=0;i<20;i++){const a=i*Math.PI/10-Math.PI/20;x.beginPath();x.moveTo(m+REAL.obull*sc*Math.sin(a),m-REAL.obull*sc*Math.cos(a));x.lineTo(m+REAL.dOut*sc*Math.sin(a),m-REAL.dOut*sc*Math.cos(a));x.stroke()}
+    for(const q of LEARN.samples()){x.fillStyle=q.ok?'#3fbf6f':'#ff4d4d';x.beginPath();x.arc(m+q.x*sc,m+q.y*sc,q.ok?1.8:2.6,0,7);x.fill()}
     x.strokeStyle='#ff9a1f';x.fillStyle='#ff9a1f';x.lineWidth=1.5;
     for(const q of LEARN.data.s){const px=m+q.x*sc,py=m+q.y*sc;x.beginPath();x.arc(px,py,2,0,7);x.fill();x.beginPath();x.moveTo(px,py);x.lineTo(px+q.dx*sc*3,py+q.dy*sc*3);x.stroke()}
   }
   $('testStart').onclick=()=>{TEST.on=!TEST.on;$('testStart').textContent=TEST.on?'Prüfmodus beenden':'🎯 Prüfmodus starten';$('testBox').hidden=!TEST.on;if(TEST.on){cfg.auto=true;if(!anyOn())startAll();nextTarget();status('Prüfmodus: Pfeil in das angezeigte Feld stecken oder werfen. Wird nicht im Spiel gezählt.','ok')}else status('Prüfmodus beendet.','')};
-  $('testSkip').onclick=()=>nextTarget();
+  $('testSkip').onclick=()=>{TEST.retry=null;TEST.again=false;nextTarget()};
+  $('testCenter').checked=TEST.center;$('testCenter').onchange=e=>{TEST.center=e.target.checked;try{localStorage.setItem('dart-testcenter',TEST.center?'1':'0')}catch(x){}};
   $('learnReset').onclick=()=>{const b=$('learnReset');if(b.dataset.c){LEARN.reset();b.dataset.c='';b.textContent='Gelerntes löschen';learnUI();status('Gelerntes gelöscht.','')}else{b.dataset.c='1';b.textContent='Wirklich löschen?';setTimeout(()=>{b.dataset.c='';b.textContent='Gelerntes löschen'},4000)}};
   $('bouncePill').onclick=()=>{$('bouncePill').hidden=true;LEARN.bounce();throwDart(0,1);if(st.turn.length)st.turn[st.turn.length-1].cam=1;save();render();status('Abpraller als Daneben gezählt.','ok')};
   setTimeout(learnUI,0);
 
   // Pfeilspitze aus allen Kameras bestimmen, dann gelernte Korrektur anwenden
   function locate(hits){
+    hits=hits.map(h=>{const[x,y]=LEARN.camCorr(h.cam,h.x,h.y);return Object.assign({},h,{x,y,ox:h.x,oy:h.y})});
     // Fusion: Jede Kamera kennt die Querposition genau, die Tiefe nur ungefähr.
     // Darum die Sichtlinien der Kameras auf der Scheibe schneiden (gewichtete kleinste Quadrate).
     function fuse(hs){
@@ -1580,7 +1680,8 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     }
     if(use.length===2&&pick.res>20){const h=use.slice().sort((a,b)=>a.mmpx-b.mmpx||b.len-a.len)[0];pick={x:h.x,y:h.y}}
     const[lx,ly]=LEARN.correctionAt(pick.x,pick.y);
-    return{rx:pick.x,ry:pick.y,x:pick.x+lx,y:pick.y+ly,use,learned:Math.hypot(lx,ly)};
+    const raw=use.map(h=>[h.cam,+h.ox.toFixed(2),+h.oy.toFixed(2),+h.dx.toFixed(5),+h.dy.toFixed(5),+h.mmpx.toFixed(5)]);
+    return{rx:pick.x,ry:pick.y,x:pick.x+lx,y:pick.y+ly,use,raw,learned:Math.hypot(lx,ly)};
   }
   function decide(){
     const res=win.res;win=null;
@@ -1595,14 +1696,19 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     }
     // Prüfmodus: Treffer mit dem Zielfeld vergleichen und daraus lernen (zählt nicht im Spiel)
     if(TEST.on){
-      if(!hits.length){if(removes)status('Prüfmodus: Pfeil gezogen.','');return}
-      const L2=locate(hits),k2=classify(L2.x,L2.y),got=k2?code(k2.n,k2.m):'0',want=code(TEST.t.n,TEST.t.m),ok=got===want;
-      const per2=hits.map(h=>{const q=classify(h.x,h.y);const cc=q?code(q.n,q.m):'0';LEARN.camResult(h.cam,cc===want);return'K'+(h.cam+1)+': '+cc}).join(' · ');
-      LEARN.testResult(ok);let lern='';if(!ok&&LEARN.learnField(L2.rx,L2.ry,TEST.t.n,TEST.t.m))lern=' – gelernt';
-      TEST.log.unshift({want,got,ok});TEST.log=TEST.log.slice(0,12);
+      if(!hits.length){if(removes)status('Prüfmodus: Pfeil gezogen.','');else if(res.some(r=>r.type==='bounce'))status('Prüfmodus: Kein steckender Pfeil gesehen.','warn');return}
+      const t=TEST.t,want=code(t.n,t.m),L2=locate(hits),got=LEARN.fieldOf(L2.x,L2.y),ok=got===want;
+      const per2=hits.map(h=>{const[x,y]=LEARN.camCorr(h.cam,h.x,h.y),cc=LEARN.fieldOf(x,y);LEARN.camResult(h.cam,cc===want);return'K'+(h.cam+1)+': '+cc}).join(' · ');
+      LEARN.testResult(ok);
+      // Pfeil steckt sicher im Zielfeld → Wurf speichern und alles neu einrechnen
+      LEARN.addSample(t.n,t.m,L2.raw,'t',TEST.center?1:0,t.z);
+      const L3=locate(hits),now=LEARN.fieldOf(L3.x,L3.y);let lern='';
+      if(!ok){if(now===want)lern=' – gelernt, wird jetzt richtig erkannt';else if(LEARN.learnField(L3.rx,L3.ry,t.n,t.m))lern=' – gelernt (örtliche Korrektur)';if(!TEST.again)TEST.retry={n:t.n,m:t.m,z:t.z}}
+      TEST.again=false;
+      TEST.log.unshift({want,got,ok});TEST.log=TEST.log.slice(0,16);
       status((ok?'✓ Richtig: ':'✗ Falsch: erkannt ')+got+(ok?'':' statt '+want)+lern+'  ('+per2+')',ok?'ok':'bad');
-      say(ok?'Richtig':'Falsch, '+dartWord(k2?k2.n:0,k2?k2.m:1));
-      setTimeout(nextTarget,1800);learnUI();return;
+      say(ok?'Richtig':'Falsch, '+got.replace('BULL','Bull').replace(/^T/,'Trippel ').replace(/^D/,'Doppel ')+'. Gelernt.');
+      setTimeout(nextTarget,2000);learnUI();return;
     }
     if(!hits.length&&!removes&&res.some(r=>r.type==='bounce')&&st.winner===null){
       const b=$('bouncePill');b.hidden=false;clearTimeout(b.t);b.t=setTimeout(()=>{b.hidden=true},10000);
@@ -1631,7 +1737,7 @@ function endParty(){if(!party)return;party.stop();party.ov.remove();party=null}
     if(rr>REAL.obull){let an=Math.atan2(pick.x,-pick.y);if(an<0)an+=2*Math.PI;const st18=Math.PI/10,off=((an+st18/2)%st18);margin=Math.min(margin,Math.min(off,st18-off)*rr)}
     const codes=new Set(hits.map(h=>{const q=classify(h.x,h.y);return q?code(q.n,q.m):'0'}));
     const unsure=margin<1.2||(use.length>=2&&codes.size>1&&margin<3);
-    throwDart(k.n,k.m,boardPos(k));if(st.turn.length){const d=st.turn[st.turn.length-1];d.cam=1;if(unsure)d.unsure=1;d.fx=+LOC.rx.toFixed(1);d.fy=+LOC.ry.toFixed(1);d.hits=hits.map(h=>{const q=classify(h.x,h.y);return{c:h.cam,k:q?code(q.n,q.m):'0'}})}save();render();
+    throwDart(k.n,k.m,boardPos(k));if(st.turn.length){const d=st.turn[st.turn.length-1];d.cam=1;if(unsure)d.unsure=1;d.fx=+LOC.rx.toFixed(1);d.fy=+LOC.ry.toFixed(1);d.raw=LOC.raw;d.hits=hits.map(h=>{const q=classify(h.x,h.y);return{c:h.cam,k:q?code(q.n,q.m):'0'}})}save();render();
     if(unsure){status('⚠ Erkannt: '+code(k.n,k.m)+' – sehr knapp am Draht ('+margin.toFixed(1)+' mm). Bitte prüfen, ggf. Pfeil verschieben.  ('+per+')','warn');toast('⚠ '+code(k.n,k.m)+' – knapp, bitte prüfen',true)}
     else status('Erkannt: '+code(k.n,k.m)+'  ('+per+', '+margin.toFixed(1)+' mm vom Draht'+(LOC.learned>.3?', gelernte Korrektur '+LOC.learned.toFixed(1)+' mm':'')+')','ok');
     learnUI();
@@ -2174,7 +2280,7 @@ Write-Host 'Fertig! Auf dem Desktop liegt jetzt "Dart Zähler".'`;
 
 
 // ---------- Versionsnummer + Update-Hinweis
-const APP_VERSION='2.1';
+const APP_VERSION='2.2';
 const APP_DATE='17.12.2026';
 (function(){
   const v=document.getElementById('appVer'),pill=document.getElementById('updPill');
